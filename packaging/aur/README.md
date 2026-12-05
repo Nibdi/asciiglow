@@ -16,6 +16,10 @@ NOT match the release asset. Before publishing, run `updpkgsums` in this folder
 (it downloads the real release asset and rewrites `sha256sums`), then
 regenerate `.SRCINFO`.
 
+## namcap
+
+Expected namcap warnings: implicit dependencies, and ffmpeg, wayland and vulkan-icd-loader "may not be needed". They are used at run time (ffmpeg is run as a program, wayland and vulkan are loaded dynamically), so they stay.
+
 ## Publish the first time
 
 1. Make an account on https://aur.archlinux.org and add your SSH public key in

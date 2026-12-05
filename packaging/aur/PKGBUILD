@@ -1,4 +1,4 @@
-# Maintainer: Nibdi <Nibdi at users dot noreply dot github dot com>
+# Maintainer: Nibdi
 pkgname=asciiglow-bin
 _pkgname=asciiglow
 pkgver=0.5.0
@@ -13,6 +13,7 @@ provides=(asciiglow)
 conflicts=(asciiglow)
 install=$pkgname.install
 noextract=("${_pkgname}_${pkgver}-1_amd64.deb")
+options=('!debug' '!strip')
 source=("https://github.com/Nibdi/asciiglow/releases/download/v${pkgver}/${_pkgname}_${pkgver}-1_amd64.deb")
 sha256sums=('3b9cecb8245d390d02250a374d2146f51c002ad1024942f15bfb20d6e243f728')
 
