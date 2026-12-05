@@ -101,11 +101,14 @@ Download the package for your distribution from
 [Releases](https://github.com/Nibdi/asciiglow/releases/latest) and install it:
 
 - **Ubuntu 22.04+, Debian 12+, Pop!_OS, Mint** (`.deb`):
-  `sudo apt install ./asciiglow_0.5.0-1_amd64.deb`
+  `sudo apt install ./asciiglow_*_amd64.deb`
 - **Fedora 41+** (`.rpm`):
-  `sudo dnf install ./asciiglow-0.5.0-1.x86_64.rpm`
+  `sudo dnf install ./asciiglow-*.x86_64.rpm`
 - **openSUSE Tumbleweed** (`.rpm`, should work, untested):
-  `sudo zypper install ./asciiglow-0.5.0-1.x86_64.rpm`
+  `sudo zypper install ./asciiglow-*.x86_64.rpm`
+
+The `*` stands for the version, so make sure the package you downloaded is the
+only matching file in that folder.
 
 ffmpeg comes along as a dependency (on Fedora it is `ffmpeg-free`, so the
 openh264 note above still applies). If you installed with `install.sh` before,

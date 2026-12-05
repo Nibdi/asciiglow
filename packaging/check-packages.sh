@@ -70,9 +70,10 @@ fi
 
 # deb metadata
 ver=$(dpkg-deb -f "$DEB" Version)
+want=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
 case "$ver" in
-    0.5.0|0.5.0-*) ok "deb version $ver" ;;
-    *) fail "deb Version is '$ver', expected 0.5.0" ;;
+    "$want"|"$want"-*) ok "deb version $ver" ;;
+    *) fail "deb Version is '$ver', expected $want" ;;
 esac
 deps=$(dpkg-deb -f "$DEB" Depends)
 case "$deps" in
