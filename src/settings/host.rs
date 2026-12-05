@@ -11,6 +11,7 @@ use crate::config::{self, Config};
 use crate::grid::GridParams;
 use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
+use crate::scene::{Scene, SceneKind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -39,12 +40,28 @@ struct Gfx {
     preview_size: (u32, u32),
 }
 
+/// What the preview plays: a converted example clip or a built-in scene.
+enum Source {
+    Clip(VideoGrids),
+    Scene(SceneKind),
+}
+
+impl Source {
+    /// A fresh copy for the director; a scene starts anew for these params.
+    fn content(&self, params: &GridParams) -> Content {
+        match self {
+            Source::Clip(v) => Content::Video(v.clone()),
+            Source::Scene(k) => Content::Scene(Scene::new(*k, params, rand::random())),
+        }
+    }
+}
+
 /// The preview's drawing state for the currently prepared example.
 struct Preview {
     renderer: Renderer,
     director: Director,
     params: GridParams,
-    clip: VideoGrids,
+    source: Source,
     /// Cell size of the atlas and grid this preview was built with.
     cell: (u32, u32),
     /// Screen size (pixels) the grid and renderer were built for.
@@ -81,8 +98,10 @@ struct Host {
     preparer: Option<Preparer>,
     /// The built-in clips, by EXAMPLES index (None: could not be written).
     examples: Vec<Option<PathBuf>>,
-    /// Which built-in clip the preview plays (EXAMPLES index).
+    /// What the preview plays: an EXAMPLES index, or past them a SceneKind::ALL index.
     clip: usize,
+    /// A scene preview to build (config and screen size) once graphics are up.
+    scene_request: Option<(Config, (u32, u32))>,
     /// Distinct connected screen sizes the preview can be laid out for.
     screens: Vec<(u32, u32)>,
     /// The chosen entry of `screens`.
@@ -117,7 +136,8 @@ pub fn run(path: PathBuf) {
             }
         })
         .collect();
-    let clip = examples.iter().position(Option::is_some).unwrap_or(0);
+    // No example clip could be written: start on the first scene.
+    let clip = examples.iter().position(Option::is_some).unwrap_or(crate::example::EXAMPLES.len());
     let preparer = examples.iter().any(Option::is_some).then(Preparer::spawn);
     let now = Instant::now();
     let monitors = crate::platform::list_monitors();
@@ -157,6 +177,7 @@ pub fn run(path: PathBuf) {
         preparer,
         examples,
         clip,
+        scene_request: None,
         screens,
         screen,
         latest_gen: 0,
@@ -189,9 +210,20 @@ impl Host {
         self.screens[self.screen]
     }
 
+    /// The scene the preview plays, if one is picked instead of a clip.
+    fn scene_choice(&self) -> Option<SceneKind> {
+        preview_scene(self.clip)
+    }
+
     fn request_prepare(&mut self) {
         let cfg = self.effective();
         let size = self.screen_size();
+        if self.scene_choice().is_some() {
+            // Scenes need no conversion: built on the next frame.
+            self.scene_request = Some((cfg, size));
+            return;
+        }
+        self.scene_request = None;
         let clip = self.examples.get(self.clip).cloned().flatten();
         if let (Some(p), Some(clip)) = (&self.preparer, clip) {
             self.latest_gen = p.request(clip, GridParams::from_config(&cfg, size.0, size.1), cfg.video_fps);
@@ -218,7 +250,7 @@ impl Host {
         self.request_prepare();
     }
 
-    fn new_director(cfg: &Config, params: &GridParams, clip: &VideoGrids) -> Director {
+    fn new_director(cfg: &Config, params: &GridParams, source: &Source) -> Director {
         let mut d = Director::new(
             cfg.cell_width as f32,
             cfg.cell_height as f32,
@@ -227,12 +259,41 @@ impl Host {
             cfg.timings(),
             rand::random(),
         );
-        d.set_next(Content::Video(clip.clone()));
+        d.set_next(source.content(params));
         d
+    }
+
+    /// Rebuild the preview (grid, atlas, renderer, director) around `source`,
+    /// laid out for the config `built` and screen `size`.
+    fn build_preview(&mut self, built: &Config, size: (u32, u32), source: Source) {
+        let Some(gfx) = &self.gfx else { return };
+        // Grid and atlas follow the config the clip was converted with.
+        let cell = (built.cell_width, built.cell_height);
+        let cfg = preview_config(cell, &self.effective());
+        let params = GridParams::from_config(built, size.0, size.1);
+        let atlas = Atlas::build(FONT, BRAILLE_FONT, cell.0, cell.1);
+        let renderer = Renderer::new(&gfx.device, &gfx.queue, PREVIEW_FORMAT, size.0, size.1, &atlas, cfg.bloom_strength);
+        let director = Self::new_director(&cfg, &params, &source);
+        self.preview = Some(Preview { renderer, director, params, source, cell, size });
     }
 
     /// Take a finished conversion and rebuild the preview around it.
     fn accept_prepared(&mut self) {
+        if let Some(kind) = self.scene_choice() {
+            // A scene is picked: conversions still arriving are dropped.
+            if let Some((generation, _)) = self.preparer.as_ref().and_then(|p| p.poll()) {
+                take_snapshot(&mut self.requested, generation);
+            }
+            if self.gfx.is_some()
+                && let Some((built, size)) = self.scene_request.take()
+                && size == self.screen_size()
+            {
+                self.prep_error = None;
+                self.build_preview(&built, size, Source::Scene(kind));
+                self.shown_gen = self.latest_gen;
+            }
+            return;
+        }
         let Some(result) = self.preparer.as_ref().and_then(|p| p.poll()) else { return };
         let (generation, result) = result;
         let Some((built, size)) = take_snapshot(&mut self.requested, generation) else { return };
@@ -243,23 +304,10 @@ impl Host {
             Err(e) => self.prep_error = Some(e),
             Ok(clip) => {
                 self.prep_error = None;
-                let Some(gfx) = &self.gfx else { return };
-                // Grid and atlas follow the config the clip was converted with.
-                let cell = (built.cell_width, built.cell_height);
-                let cfg = preview_config(cell, &self.effective());
-                let params = GridParams::from_config(&built, size.0, size.1);
-                let atlas = Atlas::build(FONT, BRAILLE_FONT, cell.0, cell.1);
-                let renderer = Renderer::new(
-                    &gfx.device,
-                    &gfx.queue,
-                    PREVIEW_FORMAT,
-                    size.0,
-                    size.1,
-                    &atlas,
-                    cfg.bloom_strength,
-                );
-                let director = Self::new_director(&cfg, &params, &clip);
-                self.preview = Some(Preview { renderer, director, params, clip, cell, size });
+                if self.gfx.is_none() {
+                    return;
+                }
+                self.build_preview(&built, size, Source::Clip(clip));
                 self.shown_gen = generation;
             }
         }
@@ -288,7 +336,7 @@ impl Host {
                     Change::Reprepare => self.request_prepare(),
                     _ => {
                         if let Some(p) = self.preview.as_mut() {
-                            p.director = Self::new_director(&preview_config(p.cell, &cfg), &p.params, &p.clip);
+                            p.director = Self::new_director(&preview_config(p.cell, &cfg), &p.params, &p.source);
                         }
                     }
                 }
@@ -306,7 +354,7 @@ impl Host {
             return;
         }
         if p.director.wants_next() {
-            p.director.set_next(Content::Video(p.clip.clone()));
+            p.director.set_next(p.source.content(&p.params));
         }
         p.director.update(dt);
         self.instances.clear();
@@ -367,7 +415,12 @@ impl Host {
                     ui.label(n);
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(egui::RichText::new(format!("Example clip: {}", crate::example::EXAMPLES[self.clip].credit)).small().weak());
+                    let credit = match (self.scene_choice(), crate::example::EXAMPLES.get(self.clip)) {
+                        (Some(kind), _) => format!("Built-in scene: {}", kind.label()),
+                        (None, Some(ex)) => format!("Example clip: {}", ex.credit),
+                        (None, None) => String::new(),
+                    };
+                    ui.label(egui::RichText::new(credit).small().weak());
                 });
             });
             ui.add_space(4.0);
@@ -380,10 +433,16 @@ impl Host {
         egui::Panel::right("preview").exact_size(preview_w).resizable(false).show(root, |ui| {
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Preview").weak());
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 for (i, ex) in crate::example::EXAMPLES.iter().enumerate() {
                     let ok = self.examples.get(i).is_some_and(Option::is_some);
                     if ui.add_enabled(ok, egui::Button::selectable(self.clip == i, ex.name)).clicked() && self.clip != i {
+                        pick = Some(i);
+                    }
+                }
+                for (j, kind) in SceneKind::ALL.iter().enumerate() {
+                    let i = crate::example::EXAMPLES.len() + j;
+                    if ui.add(egui::Button::selectable(self.clip == i, kind.label())).clicked() && self.clip != i {
                         pick = Some(i);
                     }
                 }
@@ -767,6 +826,11 @@ fn take_snapshot(requested: &mut Vec<(u64, Config, (u32, u32))>, generation: u64
     found
 }
 
+/// The scene at preview choice `clip`: indexes past the example clips are scenes.
+fn preview_scene(clip: usize) -> Option<SceneKind> {
+    clip.checked_sub(crate::example::EXAMPLES.len()).and_then(|i| SceneKind::ALL.get(i).copied())
+}
+
 /// The current config, but with the cell size the preview was built with, so
 /// the director and layout always match the converted grid and the atlas.
 fn preview_config(cell: (u32, u32), current: &Config) -> Config {
@@ -808,6 +872,16 @@ mod tests {
         // (the preview is dropped on a screen switch, so `showing` is false).
         assert!(!usable(a, b, 4, 5, false));
         assert!(!usable(a, b, 5, 5, true));
+    }
+
+    #[test]
+    fn preview_choices_past_the_clips_are_scenes() {
+        let n = crate::example::EXAMPLES.len();
+        assert_eq!(preview_scene(0), None);
+        assert_eq!(preview_scene(n - 1), None);
+        assert_eq!(preview_scene(n), Some(SceneKind::Plasma));
+        assert_eq!(preview_scene(n + 2), Some(SceneKind::Rain));
+        assert_eq!(preview_scene(n + 3), None);
     }
 
     #[test]

@@ -33,7 +33,8 @@ pub fn classify(old: &Config, new: &Config) -> Change {
         || old.assemble_secs != new.assemble_secs
         || old.scatter_secs != new.scatter_secs
         || old.glyph_hold_secs != new.glyph_hold_secs
-        || old.glyph_hold_jitter != new.glyph_hold_jitter;
+        || old.glyph_hold_jitter != new.glyph_hold_jitter
+        || old.scenes != new.scenes;
     let instant = old.bloom_strength != new.bloom_strength
         || old.drift_px != new.drift_px
         || old.fps_cap != new.fps_cap
@@ -79,6 +80,11 @@ mod tests {
     #[test]
     fn fade_is_restart() {
         assert_eq!(classify(&Config::default(), &with(|c| c.fade_secs = 0.3)), Change::Restart);
+    }
+
+    #[test]
+    fn scene_list_is_restart() {
+        assert_eq!(classify(&Config::default(), &with(|c| c.scenes = vec!["fire".into()])), Change::Restart);
     }
 
     #[test]

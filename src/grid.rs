@@ -165,10 +165,21 @@ fn braille_bits(frame: &RgbImage, x0: u32, x1: u32, y0: u32, y1: u32, t: f32, f:
 /// covers; dark cells are empty, others get a ramp glyph by luminance. With
 /// `p.braille` each cell gets a braille dot pattern instead (none lit = empty).
 pub fn to_grid(frame: &RgbImage, p: &GridParams, fade: bool) -> Grid {
+    let mut g = Grid { cols: p.cols, rows: p.rows, cells: Vec::new() };
+    to_grid_into(frame, p, fade, &mut g);
+    g
+}
+
+/// `to_grid` into an existing grid, reusing its cell buffer.
+pub fn to_grid_into(frame: &RgbImage, p: &GridParams, fade: bool, out: &mut Grid) {
     let (fw, fh) = (frame.width(), frame.height());
     let ramp_len = p.ramp.len().max(2);
     let t = p.threshold.clamp(0.0, 0.999);
-    let mut cells = Vec::with_capacity((p.cols * p.rows) as usize);
+    out.cols = p.cols;
+    out.rows = p.rows;
+    let cells = &mut out.cells;
+    cells.clear();
+    cells.reserve((p.cols * p.rows) as usize);
     for r in 0..p.rows {
         let y0 = (r * fh / p.rows).min(fh.saturating_sub(1));
         let y1 = ((r + 1) * fh / p.rows).max(y0 + 1).min(fh);
@@ -237,7 +248,6 @@ pub fn to_grid(frame: &RgbImage, p: &GridParams, fade: bool) -> Grid {
             }));
         }
     }
-    Grid { cols: p.cols, rows: p.rows, cells }
 }
 
 /// Letterbox and convert a picture. If it covers more than the coverage limit

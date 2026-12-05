@@ -7,13 +7,42 @@ use crate::colour;
 use crate::config::{self, Config};
 use crate::grid::{convert_image, GridParams};
 use crate::media::{self, MediaKind};
+use crate::scene::{Scene, SceneKind};
 use crate::video::Converter;
 use rand::seq::SliceRandom;
+use rand::RngExt;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 const RESCAN: Duration = Duration::from_secs(1);
+
+/// One entry of the rotation: a file from the media folder or a built-in scene.
+enum Item<'a> {
+    Media(&'a media::MediaItem),
+    Scene(SceneKind),
+}
+
+impl Item<'_> {
+    /// Stable key, so the same item is not picked twice in a row.
+    fn key(&self) -> PathBuf {
+        match self {
+            Item::Media(m) => m.path.clone(),
+            Item::Scene(k) => PathBuf::from(format!("scene:{}", k.id())),
+        }
+    }
+}
+
+/// The scenes ticked in the config, each once, in the config's order.
+fn enabled_scenes(cfg: &Config) -> Vec<SceneKind> {
+    let mut out = Vec::new();
+    for k in cfg.scenes.iter().filter_map(|id| SceneKind::from_id(id)) {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
 
 /// Everything that depends on the target size.
 struct Stage {
@@ -106,8 +135,9 @@ impl Show {
         self.last_scan = Some(Instant::now());
         let stage = &mut self.stage;
         let mut items = media::scan(&cfg.folder);
-        // The screensaver (no messages) plays the bundled examples rather than
-        // sitting on a black screen; the window keeps its "drop pictures" hint.
+        // The screensaver (no messages) plays the bundled examples (and the
+        // scenes) rather than sitting on a black screen; the window plays the
+        // scenes, or shows its "drop pictures" hint when none are ticked.
         if items.is_empty() && !self.messages {
             let examples = crate::example::ensure_examples(&config::examples_dir());
             if self.reported.insert(cfg.folder.clone()) {
@@ -119,22 +149,36 @@ impl Show {
         for v in &videos {
             stage.converter.request(v.path.clone());
         }
-        let mut playable: Vec<&media::MediaItem> = items
+        let mut playable: Vec<Item> = items
             .iter()
             .filter(|i| match i.kind {
                 MediaKind::Image => !self.reported.contains(&i.path),
                 MediaKind::Video => stage.converter.is_ready(&i.path),
             })
+            .map(Item::Media)
+            .chain(enabled_scenes(cfg).into_iter().map(Item::Scene))
             .collect();
         playable.shuffle(&mut self.rng);
         if playable.len() >= 2 {
             if let Some(last) = &self.last_item {
-                playable.retain(|i| &i.path != last);
+                playable.retain(|i| &i.key() != last);
             }
         }
 
         let p_hash = cache::params_hash(&stage.params, cfg.max_video_secs, cfg.video_fps);
-        for item in playable {
+        for entry in playable {
+            let item = match entry {
+                Item::Media(m) => m,
+                Item::Scene(kind) => {
+                    stage.director.set_next(Content::Scene(Scene::new(kind, &stage.params, self.rng.random())));
+                    if !stage.director.wants_next() {
+                        self.last_item = Some(entry.key());
+                        self.message = None;
+                        return;
+                    }
+                    continue;
+                }
+            };
             let content = match item.kind {
                 MediaKind::Image => match media::load_image(&item.path) {
                     Ok(img) => {
@@ -223,6 +267,8 @@ mod tests {
         let mut c = Config::default();
         c.folder = dir.to_path_buf();
         c.fade_secs = 0.2;
+        // Media tests: no built-in scenes unless a test ticks them.
+        c.scenes.clear();
         c
     }
 
@@ -249,6 +295,32 @@ mod tests {
         let cfg = cfg_for(d.path());
         let mut s = Show::new(&cfg, 640, 400, true);
         assert!(!run(&mut s, &cfg, 3).is_empty());
+    }
+
+    fn is_message(out: &[Instance]) -> bool {
+        !out.is_empty() && out.iter().all(|i| i.color == [0.55, 0.55, 0.55, 1.0])
+    }
+
+    #[test]
+    fn scenes_play_with_empty_folder() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_for(d.path());
+        cfg.scenes = vec!["plasma".into()];
+        let mut s = Show::new(&cfg, 640, 400, false);
+        assert!(!run(&mut s, &cfg, 4).is_empty());
+        // The window plays it too, instead of the "drop pictures" hint.
+        let mut w = Show::new(&cfg, 640, 400, true);
+        let out = run(&mut w, &cfg, 4);
+        assert!(!out.is_empty() && !is_message(&out));
+    }
+
+    #[test]
+    fn no_scenes_when_disabled() {
+        let d = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_for(d.path());
+        cfg.scenes = Vec::new();
+        let mut w = Show::new(&cfg, 640, 400, true);
+        assert!(is_message(&run(&mut w, &cfg, 4)));
     }
 
     #[test]

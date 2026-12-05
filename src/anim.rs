@@ -20,6 +20,8 @@ pub struct Instance {
 pub enum Content {
     Still(Grid),
     Video(VideoGrids),
+    /// A built-in scene, rendered live each frame and played like a video.
+    Scene(crate::scene::Scene),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,6 +140,7 @@ impl Director {
         match c {
             Content::Still(g) => Some(g),
             Content::Video(v) => v.frames.first(),
+            Content::Scene(s) => Some(s.grid()),
         }
     }
 
@@ -177,7 +180,7 @@ impl Director {
         self.cell_changed = vec![0.0; first.cells.len()];
         self.cell_hold = (0..first.cells.len()).map(|_| self.draw_hold()).collect();
         self.show_end = match &c {
-            Content::Still(_) => self.timings.hold,
+            Content::Still(_) | Content::Scene(_) => self.timings.hold,
             Content::Video(v) => v.frames.len() as f32 / v.fps.max(1) as f32,
         };
         if self.timings.fade.is_some() {
@@ -229,19 +232,19 @@ impl Director {
         self.phase
     }
 
-    fn video_len(&self) -> Option<f32> {
-        match &self.content {
-            Some(Content::Video(v)) => Some(v.frames.len() as f32 / v.fps.max(1) as f32),
-            _ => None,
-        }
+    /// Whether the content changes while it shows (a video or a scene).
+    fn animated(&self) -> bool {
+        matches!(self.content, Some(Content::Video(_) | Content::Scene(_)))
     }
 
+    /// The video frame for the current time, or the scene's last rendered frame.
     fn video_frame(&self) -> Option<&Grid> {
         match &self.content {
             Some(Content::Video(v)) => {
                 let i = ((self.t * v.fps as f32) as usize).min(v.frames.len().saturating_sub(1));
                 v.frames.get(i)
             }
+            Some(Content::Scene(s)) => Some(s.grid()),
             _ => None,
         }
     }
@@ -318,7 +321,10 @@ impl Director {
                     }
                     return;
                 }
-                if self.video_len().is_some() {
+                if self.animated() {
+                    if let Some(Content::Scene(s)) = &mut self.content {
+                        s.frame(self.t);
+                    }
                     let step = (dt / CELL_FADE).min(1.0);
                     let cells: Vec<Option<crate::grid::Cell>> =
                         self.video_frame().map(|g| g.cells.clone()).unwrap_or_default();
@@ -386,7 +392,7 @@ impl Director {
         }
         match self.phase {
             Phase::Idle => {}
-            Phase::Show if self.video_len().is_some() => {
+            Phase::Show if self.animated() => {
                 let env = self.envelope();
                 for (idx, (a, last)) in self.cell_alpha.iter().zip(&self.cell_last).enumerate() {
                     if let (true, Some(c)) = (*a * env > 0.001, last) {
@@ -451,6 +457,27 @@ mod tests {
             }
         }
         seen
+    }
+
+    #[test]
+    fn scene_animates_for_hold_time() {
+        use crate::scene::{Scene, SceneKind};
+        let cfg = crate::config::Config::default();
+        let p = crate::grid::GridParams::from_config(&cfg, 40 * cfg.cell_width, 12 * cfg.cell_height);
+        let mut d = Director::new(CW, CH, p.cols, p.rows, F, 1);
+        d.set_next(Content::Scene(Scene::new(SceneKind::Plasma, &p, 1)));
+        assert_eq!(d.phase(), Phase::Show);
+        d.update(1.0);
+        let a: Vec<[f32; 4]> = collect(&d).iter().map(|i| i.color).collect();
+        d.update(1.0);
+        let b: Vec<[f32; 4]> = collect(&d).iter().map(|i| i.color).collect();
+        assert!(!a.is_empty() && a != b, "the scene moves while it shows");
+        for _ in 0..9 {
+            d.update(1.0);
+        }
+        assert!(!d.wants_next(), "still showing before the hold time");
+        d.update(1.5);
+        assert!(d.wants_next(), "done after the hold time");
     }
 
     #[test]

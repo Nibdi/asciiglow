@@ -26,6 +26,7 @@ mod render;
 mod saver;
 #[cfg(target_os = "linux")]
 mod screen_off;
+mod scene;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod scr;
 mod settings;

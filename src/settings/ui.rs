@@ -4,6 +4,7 @@ use super::outputs::toggle;
 use crate::config::{Config, DEFAULT_RAMP};
 use crate::files;
 use crate::monitor::Monitor;
+use crate::scene::SceneKind;
 use crate::update::{self, LinuxInstall, UpdateStatus};
 use egui::{RichText, Slider, TextStyle, Ui};
 use std::path::PathBuf;
@@ -238,6 +239,28 @@ fn motion(ui: &mut Ui, c: &mut Config) {
     slider(ui, "Letter hold", "Videos only: the shortest time a letter stays before it may change. Higher looks calmer, 0 updates every frame.", &mut c.glyph_hold_secs, 0.0..=3.0, " s");
     percent(ui, "Letter hold variation", "Makes each letter's hold randomly up to this much shorter or longer, so letters don't all change at once.", &mut c.glyph_hold_jitter, 1.0);
     slider(ui, "Drift", "The picture slowly wanders up to this far, so the same pixels aren't lit for hours. Helps against burn-in on OLED screens.", &mut c.drift_px, 0.0..=30.0, " px");
+    scenes(ui, c);
+}
+
+/// One checkbox per built-in scene; the list keeps the scenes' own order.
+fn scenes(ui: &mut Ui, c: &mut Config) {
+    ui.label("Built-in scenes");
+    ui.horizontal(|ui| {
+        for kind in SceneKind::ALL {
+            let was = c.scenes.iter().any(|id| SceneKind::from_id(id) == Some(kind));
+            let mut on = was;
+            if ui.checkbox(&mut on, kind.label()).changed() && on != was {
+                let mut ticked: Vec<SceneKind> = c.scenes.iter().filter_map(|id| SceneKind::from_id(id)).collect();
+                if on {
+                    ticked.push(kind);
+                } else {
+                    ticked.retain(|k| *k != kind);
+                }
+                c.scenes = SceneKind::ALL.into_iter().filter(|k| ticked.contains(k)).map(|k| k.id().to_string()).collect();
+            }
+        }
+    });
+    help(ui, "Animations ASCII Glow draws itself. Ticked ones play between your clips.");
 }
 
 fn framing(ui: &mut Ui, c: &mut Config) {
@@ -543,6 +566,15 @@ mod tests {
         let mut c = Config::default();
         let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Look);
         for want in ["Colour", "Clip colours", "Green terminal", "Amber CRT", "Plain white", "Pick colour"] {
+            assert!(texts.iter().any(|t| t == want), "missing {want}: {texts:?}");
+        }
+    }
+
+    #[test]
+    fn motion_has_scene_checkboxes() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Motion);
+        for want in ["Built-in scenes", "Plasma", "Fire", "Falling code"] {
             assert!(texts.iter().any(|t| t == want), "missing {want}: {texts:?}");
         }
     }

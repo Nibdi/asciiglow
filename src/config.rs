@@ -53,6 +53,8 @@ pub struct Config {
     pub custom_colour: [u8; 3],
     /// Draw each cell as braille dots instead of a ramp letter.
     pub braille: bool,
+    /// Built-in scenes in the rotation: "plasma", "fire", "rain".
+    pub scenes: Vec<String>,
 }
 
 impl Config {
@@ -124,6 +126,7 @@ impl Default for Config {
             colour_style: "clip".to_string(),
             custom_colour: [127, 216, 255],
             braille: false,
+            scenes: vec!["plasma".to_string(), "fire".to_string(), "rain".to_string()],
         }
     }
 }
@@ -313,6 +316,7 @@ mod tests {
         assert_eq!(c.colour_style, "clip");
         assert_eq!(c.custom_colour, [127, 216, 255]);
         assert!(!c.braille);
+        assert_eq!(c.scenes, ["plasma", "fire", "rain"]);
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.toml");
         fs::write(&p, "colour_style = \"rainbow\"\n").unwrap();
