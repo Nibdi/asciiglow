@@ -11,10 +11,21 @@ pub fn dir_size(dir: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// Delete the `*.vg` files in `dir` and nothing else. Returns the bytes freed.
+/// Size of one file; 0 when it is missing.
+pub fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Delete the `*.vg` files in `dir` and nothing else. Returns the bytes freed;
+/// a missing folder has nothing to clear.
 pub fn clear_prepared(dir: &Path) -> io::Result<u64> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
     let mut freed = 0;
-    for e in std::fs::read_dir(dir)?.flatten() {
+    for e in entries.flatten() {
         let path = e.path();
         if path.extension().is_some_and(|x| x == "vg") && path.is_file() {
             let len = e.metadata().map(|m| m.len()).unwrap_or(0);
@@ -81,6 +92,20 @@ mod tests {
         assert!(!d.join("a.vg").exists() && !d.join("b.vg").exists());
         assert!(d.join("keep.mp4").exists());
         assert_eq!(dir_size(&d), 999);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clear_prepared_of_a_missing_folder_is_ok() {
+        assert_eq!(clear_prepared(Path::new("/nonexistent/asciiglow-test")).unwrap(), 0);
+    }
+
+    #[test]
+    fn file_size_reads_a_file_and_defaults_to_zero() {
+        let d = temp("filesize");
+        std::fs::write(d.join("x.log"), vec![0u8; 321]).unwrap();
+        assert_eq!(file_size(&d.join("x.log")), 321);
+        assert_eq!(file_size(&d.join("missing.log")), 0);
         let _ = std::fs::remove_dir_all(&d);
     }
 

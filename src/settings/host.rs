@@ -438,7 +438,7 @@ impl Host {
             let platform = ui::Platform::current();
             let tab = self.tab;
             if tab == ui::Tab::Advanced && self.sizes_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-                self.sizes = (crate::files::dir_size(&config::prepared_dir()), crate::files::dir_size(&config::log_file()));
+                self.sizes = (crate::files::dir_size(&config::prepared_dir()), crate::files::file_size(&config::log_file()));
                 self.sizes_at = Some(Instant::now());
             }
             let info = ui::AdvancedInfo { update: &self.update, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref() };
