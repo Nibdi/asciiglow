@@ -5,6 +5,7 @@ mod anim;
 mod app;
 mod cache;
 mod cachedir;
+mod colour;
 mod config;
 #[cfg(target_os = "linux")]
 mod daemon;

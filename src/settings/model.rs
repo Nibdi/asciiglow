@@ -35,7 +35,9 @@ pub fn classify(old: &Config, new: &Config) -> Change {
         || old.glyph_hold_jitter != new.glyph_hold_jitter;
     let instant = old.bloom_strength != new.bloom_strength
         || old.drift_px != new.drift_px
-        || old.fps_cap != new.fps_cap;
+        || old.fps_cap != new.fps_cap
+        || old.colour_style != new.colour_style
+        || old.custom_colour != new.custom_colour;
     if reprepare {
         Change::Reprepare
     } else if restart {
@@ -65,6 +67,12 @@ mod tests {
     #[test]
     fn glow_is_instant() {
         assert_eq!(classify(&Config::default(), &with(|c| c.bloom_strength = 1.5)), Change::Instant);
+    }
+
+    #[test]
+    fn colour_change_is_instant() {
+        assert_eq!(classify(&Config::default(), &with(|c| c.colour_style = "green".into())), Change::Instant);
+        assert_eq!(classify(&Config::default(), &with(|c| c.custom_colour = [1, 2, 3])), Change::Instant);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 
 use crate::anim::{Content, Director, Instance};
 use crate::cache;
+use crate::colour;
 use crate::config::{self, Config};
 use crate::grid::{convert_image, GridParams};
 use crate::media::{self, MediaKind};
@@ -83,7 +84,13 @@ impl Show {
             self.pick_next(cfg);
         }
         self.stage.director.update(dt);
+        let first = out.len();
         self.stage.director.instances(out);
+        if let Some(base) = colour::base(&cfg.colour_style, cfg.custom_colour) {
+            for inst in &mut out[first..] {
+                colour::apply(base, &mut inst.color);
+            }
+        }
         if self.messages {
             self.push_message(cfg, out);
         }

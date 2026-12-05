@@ -181,6 +181,21 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
 }
 
 fn look(ui: &mut Ui, c: &mut Config) {
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Colour");
+        ui.radio_value(&mut c.colour_style, "clip".to_string(), "Clip colours");
+        ui.radio_value(&mut c.colour_style, "green".to_string(), "Green terminal");
+        ui.radio_value(&mut c.colour_style, "amber".to_string(), "Amber CRT");
+        ui.radio_value(&mut c.colour_style, "white".to_string(), "Plain white");
+        let custom = c.colour_style == "custom";
+        if ui.selectable_label(custom, "Pick colour").clicked() {
+            c.colour_style = "custom".to_string();
+        }
+        if egui::widgets::color_picker::color_edit_button_srgb(ui, &mut c.custom_colour).changed() {
+            c.colour_style = "custom".to_string();
+        }
+    });
+    help(ui, "Draw every letter in the clip's own colours, or in one colour like an old terminal.");
     ui.label("Characters (thin to dense)");
     ui.add(egui::TextEdit::singleline(&mut c.ramp).desired_width(f32::INFINITY));
     ui.horizontal(|ui| {
@@ -516,6 +531,15 @@ mod tests {
             }
             egui::Shape::Vec(v) => v.iter().for_each(|s| assert_fits(s, width)),
             _ => {}
+        }
+    }
+
+    #[test]
+    fn look_has_colour_choices() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Look);
+        for want in ["Colour", "Clip colours", "Green terminal", "Amber CRT", "Plain white", "Pick colour"] {
+            assert!(texts.iter().any(|t| t == want), "missing {want}: {texts:?}");
         }
     }
 

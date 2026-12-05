@@ -47,6 +47,10 @@ pub struct Config {
     pub saver_outputs: Vec<String>,
     /// Monitors without the animation show black.
     pub blank_other_outputs: bool,
+    /// "clip" (default), "green", "amber", "white" or "custom".
+    pub colour_style: String,
+    /// The colour used when `colour_style` is "custom".
+    pub custom_colour: [u8; 3],
 }
 
 impl Config {
@@ -115,6 +119,8 @@ impl Default for Config {
             lock_on_close: true,
             saver_outputs: Vec::new(),
             blank_other_outputs: true,
+            colour_style: "clip".to_string(),
+            custom_colour: [127, 216, 255],
         }
     }
 }
@@ -173,6 +179,10 @@ fn normalize(mut c: Config) -> Config {
     c.video_fps = c.video_fps.max(1);
     c.idle_minutes = c.idle_minutes.clamp(1.0, 600.0);
     c.saver_minutes = c.saver_minutes.clamp(1.0, 600.0);
+    c.colour_style = c.colour_style.to_ascii_lowercase();
+    if !matches!(c.colour_style.as_str(), "green" | "amber" | "white" | "custom") {
+        c.colour_style = "clip".to_string();
+    }
     c
 }
 
@@ -292,6 +302,19 @@ mod tests {
         let c = load_raw(&p).unwrap();
         assert_eq!(c.idle_minutes, 5.0);
         assert!(c.lock_on_close);
+    }
+
+    #[test]
+    fn old_config_keeps_look() {
+        let c: Config = toml::from_str("idle_minutes = 5.0\n").unwrap();
+        assert_eq!(c.colour_style, "clip");
+        assert_eq!(c.custom_colour, [127, 216, 255]);
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        fs::write(&p, "colour_style = \"rainbow\"\n").unwrap();
+        assert_eq!(load_or_create(&p).colour_style, "clip");
+        fs::write(&p, "colour_style = \"Amber\"\n").unwrap();
+        assert_eq!(load_or_create(&p).colour_style, "amber");
     }
 
     #[test]
