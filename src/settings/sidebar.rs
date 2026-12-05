@@ -118,6 +118,12 @@ fn icon(p: &Painter, r: Rect, tab: Tab, color: Color32) {
                 poly(&[corner(7.0, -1.5), corner(9.5, -1.5), corner(9.5, 1.5), corner(7.0, 1.5), corner(7.0, -1.5)]);
             }
         }
+        Tab::About => {
+            // An "i" in a circle.
+            p.circle_stroke(pt(12.0, 12.0), 9.0 * k, stroke);
+            seg((12.0, 11.0), (12.0, 17.0));
+            p.circle_filled(pt(12.0, 7.5), 1.2 * k, color);
+        }
     }
 }
 

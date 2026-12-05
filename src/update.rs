@@ -9,6 +9,11 @@ const RELEASE_API: &str = "https://api.github.com/repos/Nibdi/asciiglow/releases
 /// Release links must point into this repo before they are opened in a browser.
 const RELEASE_URL_PREFIX: &str = "https://github.com/Nibdi/asciiglow/";
 
+/// The project page, its release list and the credits file, for the About page.
+pub const GITHUB_URL: &str = "https://github.com/Nibdi/asciiglow";
+pub const RELEASES_URL: &str = "https://github.com/Nibdi/asciiglow/releases";
+pub const CREDITS_URL: &str = "https://github.com/Nibdi/asciiglow/blob/main/assets/CREDITS.md";
+
 /// The version this binary was built from, e.g. "0.2.0".
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 

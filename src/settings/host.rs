@@ -441,7 +441,7 @@ impl Host {
                 self.sizes = (crate::files::dir_size(&config::prepared_dir()), crate::files::file_size(&config::log_file()));
                 self.sizes_at = Some(Instant::now());
             }
-            let info = ui::AdvancedInfo { update: &self.update, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref() };
+            let info = ui::PageInfo { update: &self.update, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref() };
             let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &info)).inner;
             if actions.clear_cache {
                 self.file_error = crate::files::clear_prepared(&config::prepared_dir()).err().map(|e| format!("Could not clear the cache: {e}"));

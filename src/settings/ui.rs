@@ -68,8 +68,8 @@ impl Platform {
     }
 }
 
-/// What the Advanced page shows besides the settings themselves.
-pub struct AdvancedInfo<'a> {
+/// What the Advanced and About pages show besides the settings themselves.
+pub struct PageInfo<'a> {
     pub update: &'a UpdateStatus,
     /// Why the browser could not be opened for the release page.
     pub open_error: Option<&'a str>,
@@ -97,6 +97,9 @@ pub struct UiActions {
 /// What a Linux user runs in their asciiglow folder to update.
 pub const UPDATE_COMMAND: &str = "git pull && ./install.sh";
 
+/// What is planned, shown on the About page.
+pub const COMING_NEXT: &str = "Planned for 0.6: download clips from a link, with automatic splitting into shots. Later: X11 support on Linux, live wallpaper mode, your own animations.";
+
 /// Accent red, used for the selected tab, filled sliders and the Save button.
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(212, 32, 63);
 
@@ -122,7 +125,7 @@ pub fn apply_style(ctx: &egui::Context) {
     });
 }
 
-/// The five pages of the settings window, one per sidebar tab.
+/// The six pages of the settings window, one per sidebar tab.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Tab {
     #[default]
@@ -131,10 +134,11 @@ pub enum Tab {
     Framing,
     Screensaver,
     Advanced,
+    About,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Look, Tab::Motion, Tab::Framing, Tab::Screensaver, Tab::Advanced];
+    pub const ALL: [Tab; 6] = [Tab::Look, Tab::Motion, Tab::Framing, Tab::Screensaver, Tab::Advanced, Tab::About];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -143,6 +147,7 @@ impl Tab {
             Tab::Framing => "Framing",
             Tab::Screensaver => "Screensaver",
             Tab::Advanced => "Advanced",
+            Tab::About => "About",
         }
     }
 
@@ -153,12 +158,13 @@ impl Tab {
             Tab::Framing => "How items are sized and placed on the screen.",
             Tab::Screensaver => "When it starts and where it shows. Not shown in the preview.",
             Tab::Advanced => "Files, timing and performance. Not shown in the preview, except video frame rate.",
+            Tab::About => "Version, updates and what's coming.",
         }
     }
 }
 
 /// Draw one tab's page. Edits go straight into `c`.
-pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform, info: &AdvancedInfo) -> UiActions {
+pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform, info: &PageInfo) -> UiActions {
     ui.heading(tab.title());
     ui.label(RichText::new(tab.subtitle()).weak());
     ui.add_space(18.0);
@@ -168,7 +174,8 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
         Tab::Motion => motion(ui, c),
         Tab::Framing => framing(ui, c),
         Tab::Screensaver => actions = screensaver(ui, c, monitors, platform),
-        Tab::Advanced => actions = advanced(ui, c, platform, info),
+        Tab::Advanced => actions = advanced(ui, c, info),
+        Tab::About => actions = about(ui, platform, info),
     }
     actions
 }
@@ -229,7 +236,7 @@ fn framing(ui: &mut Ui, c: &mut Config) {
     percent(ui, "Edge fade", "Too-big items: how far the fade at their edges reaches inward. 0 for a hard edge.", &mut c.fade_width, 0.5);
 }
 
-fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, info: &AdvancedInfo) -> UiActions {
+fn advanced(ui: &mut Ui, c: &mut Config, info: &PageInfo) -> UiActions {
     let mut actions = UiActions::default();
     let mut folder = c.folder.to_string_lossy().to_string();
     ui.horizontal(|ui| {
@@ -262,7 +269,37 @@ fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, info: &AdvancedInfo
     if let Some(e) = info.file_error {
         help(ui, e);
     }
+    actions
+}
+
+fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
+    let mut actions = UiActions::default();
+    ui.label(RichText::new("ASCII Glow").size(22.0).strong());
+    ui.label("A GPU-rendered ASCII art screensaver for Linux and Windows.");
     update_section(ui, platform, info.update, info.open_error, update::linux_install(&std::env::current_exe().unwrap_or_default()), &mut actions);
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        if ui.button("GitHub page").clicked() {
+            actions.open_release = Some(update::GITHUB_URL.to_string());
+        }
+        if ui.button("Release notes").clicked() {
+            actions.open_release = Some(update::RELEASES_URL.to_string());
+        }
+    });
+    // The update section shows this itself while an update is offered.
+    if let (Some(e), false) = (info.open_error, matches!(info.update, UpdateStatus::Available(_))) {
+        help(ui, &format!("Could not open the browser: {e}"));
+    }
+    ui.add_space(12.0);
+    ui.horizontal(|ui| {
+        ui.label("MIT licence. Example clips from Pexels, font DejaVu (see Credits).");
+        if ui.button("Credits").clicked() {
+            actions.open_release = Some(update::CREDITS_URL.to_string());
+        }
+    });
+    ui.add_space(12.0);
+    ui.label(RichText::new("Coming next").strong());
+    help(ui, COMING_NEXT);
     actions
 }
 
@@ -419,7 +456,7 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            let info = AdvancedInfo { update, open_error, sizes: (217 * 1024 * 1024, 4096), file_error };
+            let info = PageInfo { update, open_error, sizes: (217 * 1024 * 1024, 4096), file_error };
             page(ui, tab, c, monitors, platform, &info);
         });
         out.textures_delta.clear();
@@ -450,10 +487,10 @@ mod tests {
         let mut c = Config::default();
         let mons = Ok(Vec::new());
         let mut shapes = Vec::new();
-        for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced] {
+        for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced, Tab::About] {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 egui::CentralPanel::default_margins().show(ui, |ui| {
-                    page(ui, tab, &mut c, &mons, Platform::Linux, &AdvancedInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None });
+                    page(ui, tab, &mut c, &mons, Platform::Linux, &PageInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None });
                 });
             });
             out.textures_delta.clear();
@@ -537,18 +574,19 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Browse..."), "{texts:?}");
     }
 
-    fn advanced_texts(platform: Platform, status: &UpdateStatus) -> Vec<String> {
-        advanced_texts_err(platform, status, None)
+    fn about_texts(platform: Platform, status: &UpdateStatus) -> Vec<String> {
+        about_texts_err(platform, status, None)
     }
 
-    fn advanced_texts_err(platform: Platform, status: &UpdateStatus, open_error: Option<&str>) -> Vec<String> {
+    fn about_texts_err(platform: Platform, status: &UpdateStatus, open_error: Option<&str>) -> Vec<String> {
         let mut c = Config::default();
-        draw_update(&mut c, &Ok(vec![]), Tab::Advanced, platform, status, open_error).0
+        draw_update(&mut c, &Ok(vec![]), Tab::About, platform, status, open_error).0
     }
 
     #[test]
     fn advanced_shows_cache_and_log() {
-        let texts = advanced_texts(Platform::Linux, &UpdateStatus::Idle);
+        let mut c = Config::default();
+        let texts = draw(&mut c, &Ok(vec![]), Tab::Advanced).0;
         for want in ["Video cache: 217 MB of 2048 MB", "Clear cache", "Log: 4 KB", "Open log", "Clear log"] {
             assert!(texts.iter().any(|t| t == want), "missing {want:?} in {texts:?}");
         }
@@ -568,8 +606,8 @@ mod tests {
     }
 
     #[test]
-    fn advanced_shows_version_and_check() {
-        let texts = advanced_texts(Platform::Linux, &UpdateStatus::Idle);
+    fn about_shows_version_and_check() {
+        let texts = about_texts(Platform::Linux, &UpdateStatus::Idle);
         let has = |s: &str| texts.iter().any(|t| t == s);
         assert!(has(&format!("Version {}", update::CURRENT)), "{texts:?}");
         assert!(has("Check for updates"), "{texts:?}");
@@ -582,8 +620,52 @@ mod tests {
     }
 
     #[test]
+    fn advanced_has_no_update_check() {
+        let mut c = Config::default();
+        let texts = draw(&mut c, &Ok(vec![]), Tab::Advanced).0;
+        assert!(!texts.iter().any(|t| t == "Check for updates" || t.starts_with("Version ")), "{texts:?}");
+    }
+
+    #[test]
+    fn about_has_version_updates_and_links() {
+        let texts = about_texts(Platform::Linux, &UpdateStatus::Idle);
+        let has = |s: &str| texts.iter().any(|t| t == s);
+        for want in [
+            format!("Version {}", update::CURRENT),
+            "ASCII Glow".to_string(),
+            "A GPU-rendered ASCII art screensaver for Linux and Windows.".to_string(),
+            "Check for updates".to_string(),
+            "GitHub page".to_string(),
+            "Release notes".to_string(),
+            "MIT licence. Example clips from Pexels, font DejaVu (see Credits).".to_string(),
+            "Credits".to_string(),
+            "Coming next".to_string(),
+            COMING_NEXT.to_string(),
+        ] {
+            assert!(has(&want), "missing {want:?} in {texts:?}");
+        }
+        assert!(!texts.iter().any(|t| t.to_lowercase().contains("clock")), "{texts:?}");
+        assert!(!COMING_NEXT.contains(['\u{2013}', '\u{2014}']));
+    }
+
+    #[test]
+    fn link_buttons_open_the_repo_pages() {
+        assert_eq!(update::GITHUB_URL, "https://github.com/Nibdi/asciiglow");
+        assert_eq!(update::RELEASES_URL, "https://github.com/Nibdi/asciiglow/releases");
+        assert_eq!(update::CREDITS_URL, "https://github.com/Nibdi/asciiglow/blob/main/assets/CREDITS.md");
+    }
+
+    #[test]
+    fn open_error_shows_on_about_without_an_update() {
+        let texts = about_texts_err(Platform::Linux, &UpdateStatus::Idle, Some("x"));
+        assert_eq!(texts.iter().filter(|t| *t == "Could not open the browser: x").count(), 1, "{texts:?}");
+        let texts = about_texts_err(Platform::Linux, &release(), Some("x"));
+        assert_eq!(texts.iter().filter(|t| *t == "Could not open the browser: x").count(), 1, "{texts:?}");
+    }
+
+    #[test]
     fn checking_shows_progress() {
-        let texts = advanced_texts(Platform::Linux, &UpdateStatus::Checking);
+        let texts = about_texts(Platform::Linux, &UpdateStatus::Checking);
         assert!(texts.iter().any(|t| t == "Checking..."), "{texts:?}");
         assert!(texts.iter().any(|t| t == "Check for updates"));
     }
@@ -591,7 +673,7 @@ mod tests {
     #[test]
     fn update_available_linux_and_windows() {
         let status = release();
-        let linux = advanced_texts(Platform::Linux, &status);
+        let linux = about_texts(Platform::Linux, &status);
         let has = |texts: &[String], s: &str| texts.iter().any(|t| t == s);
         assert!(has(&linux, "Version 9.9.9 is out."), "{linux:?}");
         assert!(has(&linux, "git pull && ./install.sh"), "{linux:?}");
@@ -600,12 +682,11 @@ mod tests {
         assert!(has(&linux, "Release notes"));
         assert!(!has(&linux, "Open download page"));
 
-        let windows = advanced_texts(Platform::Windows, &status);
+        let windows = about_texts(Platform::Windows, &status);
         assert!(has(&windows, "Version 9.9.9 is out."), "{windows:?}");
         assert!(has(&windows, "Open download page"));
         assert!(!has(&windows, "git pull && ./install.sh"));
         assert!(!has(&windows, "Copy"));
-        assert!(!has(&windows, "Release notes"));
     }
 
     /// Draws only the update section for the given Linux install kind.
@@ -644,23 +725,23 @@ mod tests {
     #[test]
     fn open_error_keeps_the_update_controls() {
         let has = |texts: &[String], s: &str| texts.iter().any(|t| t == s);
-        let linux = advanced_texts_err(Platform::Linux, &release(), Some("x"));
+        let linux = about_texts_err(Platform::Linux, &release(), Some("x"));
         assert!(has(&linux, "Could not open the browser: x"), "{linux:?}");
         assert!(has(&linux, "git pull && ./install.sh"), "{linux:?}");
         assert!(has(&linux, "Copy"));
-        let windows = advanced_texts_err(Platform::Windows, &release(), Some("x"));
+        let windows = about_texts_err(Platform::Windows, &release(), Some("x"));
         assert!(has(&windows, "Could not open the browser: x"), "{windows:?}");
         assert!(has(&windows, "Open download page"));
-        let none = advanced_texts_err(Platform::Linux, &release(), None);
+        let none = about_texts_err(Platform::Linux, &release(), None);
         assert!(!none.iter().any(|t| t.contains("Could not open")), "{none:?}");
     }
 
     #[test]
     fn update_failed_and_latest() {
         for platform in [Platform::Linux, Platform::Windows] {
-            let failed = advanced_texts(platform, &UpdateStatus::Failed("curl was not found".into()));
+            let failed = about_texts(platform, &UpdateStatus::Failed("curl was not found".into()));
             assert!(failed.iter().any(|t| t == "Could not check for updates: curl was not found"), "{failed:?}");
-            let latest = advanced_texts(platform, &UpdateStatus::Latest);
+            let latest = about_texts(platform, &UpdateStatus::Latest);
             assert!(latest.iter().any(|t| t == "You have the latest version."), "{latest:?}");
         }
     }
