@@ -46,7 +46,7 @@ printf '%s\n' "$users" | while IFS=: read -r name _ uid _ _ home _; do
     data="$root$home/.local/share/asciiglow"
     marker="$data/screen-off-setup-done"
     saved=
-    { [ -f "$data/screen_off_time.orig" ] || [ -f "$data/gnome-idle-delay.orig" ]; } && saved=1
+    { [ -f "$data/screen_off_time.orig" ] || [ -f "$data/gnome-idle-delay.orig" ] || [ -f "$data/omarchy-idle.orig.json" ]; } && saved=1
     [ -n "$saved" ] || [ -e "$marker" ] || continue
     [ -e "$root$home/.local/bin/asciiglow" ] && continue
     if [ -n "${HOOK_TEST_ROOT:-}" ]; then

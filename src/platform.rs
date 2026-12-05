@@ -39,11 +39,19 @@ pub fn after_save(cfg: &Config) -> Option<String> {
     }
 }
 
-/// Save note when COSMIC's file is absent: GNOME (kept in step, plus the suspend
-/// warning) or another desktop (the generic advice).
+/// Save note when COSMIC's file is absent: Omarchy (its lock kept in step), GNOME
+/// (kept in step, plus the suspend warning) or another desktop (the generic advice).
 #[cfg(target_os = "linux")]
 fn gnome_or_other_note(ms: u64) -> String {
     use crate::screen_off;
+    if screen_off::omarchy_taken_over() || screen_off::omarchy_shell_file().exists() {
+        return match screen_off::omarchy_sync(ms) {
+            Ok(true) => format!("Saved. Omarchy lock set to {} min.", ms.div_ceil(60_000)),
+            Ok(false) if screen_off::omarchy_taken_over() => "Saved.".to_string(),
+            Ok(false) => format!("Saved. {}", screen_off::not_cosmic_note(ms)),
+            Err(e) => format!("Saved, but Omarchy's lock could not be updated: {e}"),
+        };
+    }
     let taken = screen_off::gnome_taken_over();
     if !taken && !matches!(crate::wl::desktop_mode(), Ok(crate::wl::Mode::Gnome)) {
         return format!("Saved. {}", screen_off::not_cosmic_note(ms));

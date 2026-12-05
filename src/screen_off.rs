@@ -1,6 +1,7 @@
 //! The desktop's screen-off time: take it over on install, keep it in step with
 //! the screensaver's minutes, and restore the original on uninstall. COSMIC uses
-//! its settings file; GNOME uses gsettings (idle-delay). Also warns when GNOME
+//! its settings file; Omarchy uses the idle block of its shell.json plus its
+//! screensaver toggle flag; GNOME uses gsettings (idle-delay). Also warns when GNOME
 //! would suspend before the screensaver ends.
 
 use std::io;
@@ -130,14 +131,18 @@ pub fn describe(o: &Outcome) -> String {
 pub enum Backend {
     Cosmic,
     Gnome,
+    Omarchy,
     /// Neither: nothing of ours to set.
     Other,
 }
 
-/// COSMIC if its file exists (no desktop check), else GNOME in GNOME mode, else neither.
+/// COSMIC if its file exists (no desktop check), else Omarchy if its shell.json
+/// exists, else GNOME in GNOME mode, else neither.
 pub fn backend() -> Backend {
     if cosmic_file().exists() {
         Backend::Cosmic
+    } else if omarchy_shell_file().exists() {
+        Backend::Omarchy
     } else if matches!(crate::wl::desktop_mode(), Ok(crate::wl::Mode::Gnome)) {
         Backend::Gnome
     } else {
@@ -338,22 +343,287 @@ pub fn describe_gnome(o: &Outcome) -> String {
     }
 }
 
+// ---- Omarchy (shell.json idle block) ----
+//
+// Omarchy's own shell runs an idle screensaver (default 2.5 min) and lock (5 min),
+// both before ASCII Glow starts. We turn its screensaver off with its toggle flag
+// and move its lock (idle.lock, seconds) to at least the screen-off time.
+
+type JsonMap = serde_json::Map<String, serde_json::Value>;
+
+/// Omarchy's shell settings; its `idle` block holds the timings.
+pub fn omarchy_shell_file() -> PathBuf {
+    home().join(".config/omarchy/shell.json")
+}
+
+/// Omarchy's flag file: present means its own idle screensaver is off.
+pub fn omarchy_toggle_file() -> PathBuf {
+    home().join(".local/state/omarchy/toggles/screensaver-off")
+}
+
+/// Where the original `idle` block (and whether the toggle existed) is kept until uninstall.
+pub fn omarchy_orig_file() -> PathBuf {
+    home().join(".local/share/asciiglow/omarchy-idle.orig.json")
+}
+
+fn invalid(what: &str, e: impl std::fmt::Display) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, format!("{what}: {e}"))
+}
+
+/// The top-level object of shell.json. None when the file is missing; an error
+/// (the file is not touched) when it is not a JSON object.
+fn omarchy_read(shell: &Path) -> io::Result<Option<JsonMap>> {
+    let Some(text) = read(shell)? else { return Ok(None) };
+    match serde_json::from_str::<serde_json::Value>(&text) {
+        Ok(serde_json::Value::Object(m)) => Ok(Some(m)),
+        Ok(_) => Err(invalid(&shell.display().to_string(), "not a JSON object")),
+        Err(e) => Err(invalid(&shell.display().to_string(), format!("not valid JSON ({e})"))),
+    }
+}
+
+/// Write `root` next to the real file (through a symlink) and rename it into
+/// place, so a crash never leaves a half-written shell.json.
+fn omarchy_write(shell: &Path, root: &JsonMap) -> io::Result<()> {
+    let target = std::fs::canonicalize(shell).unwrap_or_else(|_| shell.to_path_buf());
+    let name = target.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = target.with_file_name(format!(".{name}.asciiglow-tmp"));
+    let mut text = serde_json::to_string_pretty(root)?;
+    text.push('\n');
+    let write = || -> io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        io::Write::write_all(&mut f, text.as_bytes())?;
+        f.sync_all()?;
+        if let Ok(meta) = std::fs::metadata(&target) {
+            std::fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        std::fs::rename(&tmp, &target)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+fn lock_secs(idle: &JsonMap) -> Option<u64> {
+    idle.get("lock")?.as_f64().map(|f| f.max(0.0) as u64)
+}
+
+enum Raise {
+    Raised { from_secs: u64 },
+    /// The lock is already at least this long.
+    Enough(u64),
+    /// `idle` or `lock` has a form we do not know; leave it.
+    Odd,
+}
+
+/// Raise `idle.lock` to at least `to` seconds (adding `idle` or `lock` if absent).
+fn raise_lock(root: &mut JsonMap, to: u64) -> Raise {
+    let idle = match root.get_mut("idle") {
+        None => {
+            root.insert("idle".into(), serde_json::Value::Object(JsonMap::new()));
+            root.get_mut("idle").and_then(|v| v.as_object_mut())
+        }
+        Some(v) => v.as_object_mut(),
+    };
+    let Some(idle) = idle else { return Raise::Odd };
+    let from_secs = match idle.get("lock") {
+        None => 0,
+        Some(v) if v.is_number() => lock_secs(idle).unwrap_or(0),
+        Some(_) => return Raise::Odd,
+    };
+    if idle.contains_key("lock") && from_secs >= to {
+        return Raise::Enough(from_secs);
+    }
+    idle.insert("lock".into(), serde_json::Value::from(to));
+    Raise::Raised { from_secs }
+}
+
+fn omarchy_odd_note() -> String {
+    "Omarchy's idle settings have a form ASCII Glow does not know; not changed.".into()
+}
+
+/// Save the original `idle` block and whether the toggle existed (once), turn
+/// Omarchy's own screensaver off and raise its lock to at least `ms`.
+fn omarchy_take_over_with(shell: &Path, toggle: &Path, orig: &Path, ms: u64) -> io::Result<Outcome> {
+    let Some(mut root) = omarchy_read(shell)? else {
+        return Ok(Outcome::Unchanged(not_cosmic_note(ms)));
+    };
+    let to = secs_up(ms);
+    let saved = serde_json::json!({
+        "had_idle": root.contains_key("idle"),
+        "idle": root.get("idle").cloned().unwrap_or(serde_json::Value::Null),
+        "toggle_existed": toggle.exists(),
+    });
+    let raise = raise_lock(&mut root, to);
+    if matches!(raise, Raise::Odd) {
+        return Ok(Outcome::Unchanged(omarchy_odd_note()));
+    }
+    let created = !orig.exists();
+    if created {
+        if let Some(dir) = orig.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(orig, serde_json::to_string_pretty(&saved)?)?;
+    }
+    if let Raise::Raised { .. } = raise
+        && let Err(e) = omarchy_write(shell, &root)
+    {
+        if created {
+            let _ = std::fs::remove_file(orig);
+        }
+        return Err(e);
+    }
+    let toggled = !toggle.exists();
+    if toggled {
+        if let Some(dir) = toggle.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        std::fs::write(toggle, "")?;
+    }
+    Ok(match raise {
+        Raise::Raised { from_secs } => Outcome::Changed { from_ms: from_secs * 1000, to_ms: to * 1000 },
+        Raise::Enough(have) if toggled => Outcome::Unchanged(format!(
+            "Omarchy's lock is already {}, which is enough; turned off Omarchy's own screensaver.",
+            minutes(have * 1000)
+        )),
+        _ => Outcome::Unchanged("Omarchy is already set up for ASCII Glow.".into()),
+    })
+}
+
+/// Put the saved `idle` block back (or remove it if there was none), remove the
+/// toggle if we made it, and forget the saved state. A shell.json that cannot be
+/// read is left alone and the saved state kept, so a later restore can retry.
+fn omarchy_restore_with(shell: &Path, toggle: &Path, orig: &Path) -> io::Result<Outcome> {
+    let Some(text) = read(orig)? else {
+        return Ok(Outcome::Unchanged("No saved Omarchy idle settings; left as they are.".into()));
+    };
+    let Ok(saved) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Ok(Outcome::Unchanged("Saved Omarchy idle settings are unreadable; left as they are.".into()));
+    };
+    let root = match omarchy_read(shell) {
+        Ok(r) => r,
+        Err(e) => return Ok(Outcome::Unchanged(format!("Omarchy's shell.json could not be read ({e}); left as it is."))),
+    };
+    let mut outcome = Outcome::Unchanged("Omarchy idle settings put back as they were.".into());
+    if let Some(mut root) = root {
+        let from_secs = root.get("idle").and_then(|v| v.as_object()).and_then(lock_secs).unwrap_or(0);
+        if saved["had_idle"].as_bool().unwrap_or(false) {
+            root.insert("idle".into(), saved["idle"].clone());
+        } else {
+            root.shift_remove("idle");
+        }
+        omarchy_write(shell, &root)?;
+        let to_secs = saved["idle"].as_object().and_then(lock_secs);
+        if let Some(to_secs) = to_secs.filter(|_| saved["had_idle"].as_bool().unwrap_or(false)) {
+            outcome = Outcome::Changed { from_ms: from_secs * 1000, to_ms: to_secs * 1000 };
+        }
+    }
+    if !saved["toggle_existed"].as_bool().unwrap_or(true) {
+        match std::fs::remove_file(toggle) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    std::fs::remove_file(orig)?;
+    Ok(outcome)
+}
+
+/// After install, raise Omarchy's lock when the screensaver's minutes grow. Returns
+/// whether it wrote. Never lowers the lock, and only acts once we have taken over.
+fn omarchy_sync_with(shell: &Path, orig: &Path, ms: u64) -> io::Result<bool> {
+    if !orig.exists() {
+        return Ok(false);
+    }
+    let Some(mut root) = omarchy_read(shell)? else { return Ok(false) };
+    if !matches!(raise_lock(&mut root, secs_up(ms)), Raise::Raised { .. }) {
+        return Ok(false);
+    }
+    omarchy_write(shell, &root)?;
+    Ok(true)
+}
+
+pub fn omarchy_take_over(ms: u64) -> io::Result<Outcome> {
+    omarchy_take_over_with(&omarchy_shell_file(), &omarchy_toggle_file(), &omarchy_orig_file(), ms)
+}
+
+pub fn omarchy_restore() -> io::Result<Outcome> {
+    omarchy_restore_with(&omarchy_shell_file(), &omarchy_toggle_file(), &omarchy_orig_file())
+}
+
+pub fn omarchy_sync(ms: u64) -> io::Result<bool> {
+    omarchy_sync_with(&omarchy_shell_file(), &omarchy_orig_file(), ms)
+}
+
+/// True when we hold a saved Omarchy original (taken over, not yet restored).
+pub fn omarchy_taken_over() -> bool {
+    omarchy_orig_file().exists()
+}
+
+/// One line for Omarchy's install or uninstall output.
+pub fn describe_omarchy(o: &Outcome) -> String {
+    match o {
+        Outcome::Changed { from_ms: 0, to_ms } => format!("Omarchy lock set to {}.", minutes(*to_ms)),
+        Outcome::Changed { from_ms, to_ms } => {
+            format!("Omarchy lock changed from {} to {}.", minutes(*from_ms), minutes(*to_ms))
+        }
+        Outcome::Unchanged(why) => why.clone(),
+    }
+}
+
+/// The `--check` line on Omarchy: what install will change.
+pub fn omarchy_check_note(ms: u64) -> String {
+    format!(
+        "Omarchy found: ASCII Glow turns off Omarchy's own screensaver and moves Omarchy's lock to at least {}.",
+        minutes(ms)
+    )
+}
+
+/// Settings note under "Blank after" when Omarchy is taken over.
+pub const OMARCHY_SETTINGS_NOTE: &str = "ASCII Glow keeps Omarchy's lock time in step with this and has turned Omarchy's own screensaver off. Removing ASCII Glow puts both back.";
+
+/// The notification shown after the watcher took over `b` on first run.
+pub fn notify_text_for(b: Backend, to_ms: u64) -> String {
+    if b == Backend::Omarchy {
+        format!(
+            "ASCII Glow turned off Omarchy's screensaver and moved its lock to {} so they do not cover ASCII Glow. Change it in ASCII Glow Settings.",
+            minutes(to_ms)
+        )
+    } else {
+        notify_text(to_ms)
+    }
+}
+
 /// `describe` for whichever desktop the outcome came from.
 pub fn describe_for(b: Backend, o: &Outcome) -> String {
-    if b == Backend::Gnome { describe_gnome(o) } else { describe(o) }
+    match b {
+        Backend::Gnome => describe_gnome(o),
+        Backend::Omarchy => describe_omarchy(o),
+        _ => describe(o),
+    }
 }
 
 /// Install: take over the screen-off time of the desktop we are on.
 pub fn install(ms: u64) -> io::Result<(Backend, Outcome)> {
     let b = backend();
-    let o = if b == Backend::Gnome { gnome_take_over(ms)? } else { take_over(&cosmic_file(), &orig_file(), ms)? };
+    let o = match b {
+        Backend::Gnome => gnome_take_over(ms)?,
+        Backend::Omarchy => omarchy_take_over(ms)?,
+        _ => take_over(&cosmic_file(), &orig_file(), ms)?,
+    };
     Ok((b, o))
 }
 
-/// Uninstall: put back whatever we took over (a saved GNOME value needs no desktop check).
+/// Uninstall: put back whatever we took over (a saved Omarchy or GNOME value needs no desktop check).
 pub fn uninstall() -> io::Result<(Backend, Outcome)> {
-    if !cosmic_file().exists() && gnome_taken_over() {
-        return Ok((Backend::Gnome, gnome_restore()?));
+    if !cosmic_file().exists() {
+        if omarchy_taken_over() {
+            return Ok((Backend::Omarchy, omarchy_restore()?));
+        }
+        if gnome_taken_over() {
+            return Ok((Backend::Gnome, gnome_restore()?));
+        }
+        if omarchy_shell_file().exists() {
+            return Ok((Backend::Omarchy, omarchy_restore()?));
+        }
     }
     Ok((Backend::Cosmic, restore(&cosmic_file(), &orig_file())?))
 }
@@ -389,9 +659,9 @@ pub fn setup_once(
     Some(r)
 }
 
-/// True when we hold a saved original for COSMIC or GNOME (taken over, not restored).
+/// True when we hold a saved original for COSMIC, Omarchy or GNOME (taken over, not restored).
 pub fn taken_over() -> bool {
-    orig_file().exists() || gnome_taken_over()
+    orig_file().exists() || omarchy_taken_over() || gnome_taken_over()
 }
 
 /// The notification shown after the watcher changed screen-off on first run.
@@ -722,5 +992,192 @@ mod tests {
             notify_text(2_100_000),
             "ASCII Glow set screen-off to 35 min so it does not cut the screensaver short. Change it in ASCII Glow Settings."
         );
+    }
+
+    // ---- Omarchy ----
+
+    use serde_json::{Value, json};
+
+    const OMARCHY_SHELL: &str = r#"{"version":1,"idle":{"screensaver":150,"lock":300},"bar":{"x":1}}"#;
+
+    /// (dir, shell.json, toggle file, orig file), shell.json holding `text`.
+    fn osetup(text: &str) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
+        let d = tempfile::tempdir().unwrap();
+        let shell = d.path().join("config/omarchy/shell.json");
+        fs::create_dir_all(shell.parent().unwrap()).unwrap();
+        fs::write(&shell, text).unwrap();
+        let toggle = d.path().join("state/omarchy/toggles/screensaver-off");
+        let orig = d.path().join("share/asciiglow/omarchy-idle.orig.json");
+        (d, shell, toggle, orig)
+    }
+
+    fn json_of(f: &Path) -> Value {
+        serde_json::from_str(&fs::read_to_string(f).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn omarchy_take_over_sets_lock_and_toggle() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        let out = omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        assert_eq!(out, Outcome::Changed { from_ms: 300_000, to_ms: 2_100_000 });
+        let v = json_of(&shell);
+        assert_eq!(v["idle"]["lock"], json!(2100));
+        assert_eq!(v["idle"]["screensaver"], json!(150));
+        assert_eq!(v["bar"], json!({"x": 1}));
+        assert_eq!(v["version"], json!(1));
+        let keys: Vec<&String> = v.as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["version", "idle", "bar"], "other keys keep their order");
+        assert!(toggle.exists());
+        assert_eq!(json_of(&orig)["idle"], json!({"screensaver": 150, "lock": 300}));
+    }
+
+    #[test]
+    fn omarchy_rounds_lock_up_to_whole_seconds() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        omarchy_take_over_with(&shell, &toggle, &orig, 2_100_001).unwrap();
+        assert_eq!(json_of(&shell)["idle"]["lock"], json!(2101));
+    }
+
+    #[test]
+    fn omarchy_keeps_larger_lock() {
+        let (_d, shell, toggle, orig) = osetup(r#"{"idle":{"screensaver":150,"lock":7200}}"#);
+        let out = omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        assert!(matches!(out, Outcome::Unchanged(_)), "{out:?}");
+        assert_eq!(json_of(&shell)["idle"]["lock"], json!(7200));
+        assert!(toggle.exists(), "its own screensaver is still turned off");
+    }
+
+    #[test]
+    fn omarchy_no_idle_block() {
+        let original = json!({"version": 1, "bar": {"x": 1}});
+        let (_d, shell, toggle, orig) = osetup(&original.to_string());
+        let out = omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        assert!(matches!(out, Outcome::Changed { to_ms: 2_100_000, .. }), "{out:?}");
+        assert_eq!(json_of(&shell)["idle"]["lock"], json!(2100));
+        assert_eq!(json_of(&shell)["bar"], json!({"x": 1}));
+        omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        let back = json_of(&shell);
+        assert!(back.get("idle").is_none(), "{back}");
+        assert_eq!(back, original);
+    }
+
+    #[test]
+    fn omarchy_invalid_json_is_error_and_untouched() {
+        let (_d, shell, toggle, orig) = osetup("{ not json");
+        assert!(omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).is_err());
+        assert_eq!(fs::read_to_string(&shell).unwrap(), "{ not json");
+        assert!(!toggle.exists());
+        assert!(!orig.exists());
+        // A JSON file that is not an object is just as unusable.
+        fs::write(&shell, "[1,2]").unwrap();
+        assert!(omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).is_err());
+        assert_eq!(fs::read_to_string(&shell).unwrap(), "[1,2]");
+    }
+
+    #[test]
+    fn omarchy_missing_shell_file_unchanged() {
+        let d = tempfile::tempdir().unwrap();
+        let out = omarchy_take_over_with(&d.path().join("nope.json"), &d.path().join("t"), &d.path().join("o"), 35 * 60_000)
+            .unwrap();
+        assert!(matches!(out, Outcome::Unchanged(_)));
+        assert!(!d.path().join("t").exists());
+    }
+
+    #[test]
+    fn omarchy_restore_removes_toggle_we_created() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        let out = omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        assert_eq!(out, Outcome::Changed { from_ms: 2_100_000, to_ms: 300_000 });
+        assert!(!toggle.exists());
+        assert!(!orig.exists());
+    }
+
+    #[test]
+    fn omarchy_restore_leaves_existing_toggle() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        fs::create_dir_all(toggle.parent().unwrap()).unwrap();
+        fs::write(&toggle, "").unwrap();
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        assert!(toggle.exists(), "the user had turned it off before us");
+        assert!(!orig.exists());
+    }
+
+    #[test]
+    fn omarchy_restore_round_trip() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        let before = json_of(&shell);
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        assert_ne!(json_of(&shell), before);
+        omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        assert_eq!(json_of(&shell), before);
+    }
+
+    #[test]
+    fn omarchy_second_take_over_keeps_original() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        omarchy_take_over_with(&shell, &toggle, &orig, 40 * 60_000).unwrap();
+        assert_eq!(json_of(&orig)["idle"], json!({"screensaver": 150, "lock": 300}));
+        assert_eq!(json_of(&shell)["idle"]["lock"], json!(2400));
+        omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        assert_eq!(json_of(&shell)["idle"], json!({"screensaver": 150, "lock": 300}));
+    }
+
+    #[test]
+    fn omarchy_restore_without_orig_unchanged() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        assert!(matches!(omarchy_restore_with(&shell, &toggle, &orig).unwrap(), Outcome::Unchanged(_)));
+        assert_eq!(json_of(&shell), serde_json::from_str::<Value>(OMARCHY_SHELL).unwrap());
+    }
+
+    #[test]
+    fn omarchy_restore_with_broken_shell_keeps_orig_and_does_not_error() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        fs::write(&shell, "{ broken").unwrap();
+        let out = omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        assert!(matches!(out, Outcome::Unchanged(_)));
+        assert_eq!(fs::read_to_string(&shell).unwrap(), "{ broken");
+        assert!(orig.exists(), "kept so a later restore can retry");
+    }
+
+    #[test]
+    fn omarchy_write_leaves_no_temp_file_and_follows_symlink() {
+        let (d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        let real = d.path().join("dotfiles/shell.json");
+        fs::create_dir_all(real.parent().unwrap()).unwrap();
+        fs::rename(&shell, &real).unwrap();
+        std::os::unix::fs::symlink(&real, &shell).unwrap();
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        assert!(fs::symlink_metadata(&shell).unwrap().file_type().is_symlink());
+        assert_eq!(json_of(&real)["idle"]["lock"], json!(2100));
+        let names: Vec<_> = fs::read_dir(real.parent().unwrap()).unwrap().flatten().collect();
+        assert_eq!(names.len(), 1, "no temp file left: {names:?}");
+    }
+
+    #[test]
+    fn omarchy_sync_raises_only_when_taken_over() {
+        let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
+        assert!(!omarchy_sync_with(&shell, &orig, 40 * 60_000).unwrap());
+        assert_eq!(json_of(&shell)["idle"]["lock"], json!(300));
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        assert!(omarchy_sync_with(&shell, &orig, 40 * 60_000).unwrap());
+        assert_eq!(json_of(&shell)["idle"]["lock"], json!(2400));
+        // Lowering the times never lowers the lock.
+        assert!(!omarchy_sync_with(&shell, &orig, 10 * 60_000).unwrap());
+        assert_eq!(json_of(&shell)["idle"]["lock"], json!(2400));
+    }
+
+    #[test]
+    fn omarchy_texts() {
+        assert_eq!(
+            notify_text_for(Backend::Omarchy, 2_100_000),
+            "ASCII Glow turned off Omarchy's screensaver and moved its lock to 35 min so they do not cover ASCII Glow. Change it in ASCII Glow Settings."
+        );
+        assert_eq!(notify_text_for(Backend::Cosmic, 2_100_000), notify_text(2_100_000));
+        let s = describe_for(Backend::Omarchy, &Outcome::Changed { from_ms: 300_000, to_ms: 2_100_000 });
+        assert_eq!(s, "Omarchy lock changed from 5 min to 35 min.");
     }
 }

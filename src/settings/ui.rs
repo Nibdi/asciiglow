@@ -399,7 +399,11 @@ fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Stri
     slider(ui, "Blank after", "After this many minutes the screensaver goes black, so the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
     #[cfg(target_os = "linux")]
     if platform == Platform::Linux && crate::screen_off::taken_over() {
-        help(ui, "ASCII Glow keeps your desktop's screen-off time in step with this. Removing ASCII Glow puts your old time back.");
+        if crate::screen_off::omarchy_taken_over() {
+            help(ui, crate::screen_off::OMARCHY_SETTINGS_NOTE);
+        } else {
+            help(ui, "ASCII Glow keeps your desktop's screen-off time in step with this. Removing ASCII Glow puts your old time back.");
+        }
     }
     match platform {
         Platform::Linux => {

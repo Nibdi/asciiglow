@@ -74,7 +74,13 @@ fn main() {
 fn linux_flags() -> bool {
     if std::env::args().any(|a| a == "--check") {
         match wl::desktop_mode() {
-            Ok(wl::Mode::LayerShell) => println!("Supported (layer shell)."),
+            Ok(wl::Mode::LayerShell) => {
+                println!("Supported (layer shell).");
+                if screen_off::backend() == screen_off::Backend::Omarchy {
+                    let cfg = config::load_or_create(&config::default_config_path());
+                    println!("{}", screen_off::omarchy_check_note(cfg.screen_off_ms()));
+                }
+            }
             Ok(wl::Mode::Gnome) => {
                 println!("Supported (GNOME mode).");
                 let cfg = config::load_or_create(&config::default_config_path());
@@ -103,6 +109,12 @@ fn linux_flags() -> bool {
                     "{} This keeps it from cutting the screensaver short. uninstall.sh puts it back.",
                     screen_off::describe_for(b, &o)
                 );
+                if b == screen_off::Backend::Omarchy {
+                    println!(
+                        "ASCII Glow also turned off Omarchy's own screensaver, so it does not cover this one. \
+                         uninstall.sh turns it back on."
+                    );
+                }
                 if b == screen_off::Backend::Gnome {
                     println!(
                         "GNOME locks the screen when it blanks, so its automatic lock now also waits until then. \

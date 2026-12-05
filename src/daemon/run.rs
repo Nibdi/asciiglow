@@ -71,7 +71,7 @@ fn first_run_screen_off(cfg: &Config) {
             if let Outcome::Changed { to_ms, .. } = o {
                 // At login the notification service may not be up yet, so try for
                 // a while in the background; the watcher must not wait for it.
-                let text = so::notify_text(to_ms);
+                let text = so::notify_text_for(b, to_ms);
                 std::thread::spawn(move || {
                     let sent = send_with_retry(
                         || crate::notify::send("ASCII Glow", &text),
