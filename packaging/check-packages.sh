@@ -71,8 +71,8 @@ fi
 # deb metadata
 ver=$(dpkg-deb -f "$DEB" Version)
 case "$ver" in
-    0.4.0|0.4.0-*) ok "deb version $ver" ;;
-    *) fail "deb Version is '$ver', expected 0.4.0" ;;
+    0.5.0|0.5.0-*) ok "deb version $ver" ;;
+    *) fail "deb Version is '$ver', expected 0.5.0" ;;
 esac
 deps=$(dpkg-deb -f "$DEB" Depends)
 case "$deps" in

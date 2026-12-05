@@ -21,12 +21,20 @@ background (flowers, jellyfish, fire, fireworks, ink in water) look best.
 - **Video to ASCII:** videos (MP4, WebM, MKV, MOV) and pictures (PNG, JPG,
   WebP, GIF).
 - **Glow and motion:** bloom glow, fades between clips, a slow drift.
+- **Colour styles:** the clip's own colours (default), Green terminal, Amber
+  CRT, Plain white, or a colour you pick (Settings > Look).
+- **Built-in scenes:** Plasma, Fire and Falling code play between your clips,
+  and on their own when the folder is empty. Each can be turned off in
+  Settings > Motion.
+- **Braille dots:** an opt-in look that draws each cell as 8 small dots for
+  sharper outlines (Settings > Look).
 - **Multi monitor:** animates the monitors you pick and blacks out the rest.
+  With enough items, no two monitors show the same one at the same time.
 - **Behaves like a screensaver:** starts after a set idle time, held off by
   playing videos and games, closes on any key, click or real mouse movement,
   can lock the screen when it closes.
 - **Settings window** with a live preview and a one-line explanation per setting.
-- **Update check:** a button in the settings tells you when a new version is out.
+- **Update check:** the About tab in the settings tells you when a new version is out.
 - **Light:** on Windows it used about 0.25% CPU while running (details in the
   [FAQ](#faq)).
 - **Free and open source:** MIT licence, written in Rust.
@@ -93,11 +101,11 @@ Download the package for your distribution from
 [Releases](https://github.com/Nibdi/asciiglow/releases/latest) and install it:
 
 - **Ubuntu 22.04+, Debian 12+, Pop!_OS, Mint** (`.deb`):
-  `sudo apt install ./asciiglow_0.4.0-1_amd64.deb`
+  `sudo apt install ./asciiglow_0.5.0-1_amd64.deb`
 - **Fedora 41+** (`.rpm`):
-  `sudo dnf install ./asciiglow-0.4.0-1.x86_64.rpm`
+  `sudo dnf install ./asciiglow-0.5.0-1.x86_64.rpm`
 - **openSUSE Tumbleweed** (`.rpm`, should work, untested):
-  `sudo zypper install ./asciiglow-0.4.0-1.x86_64.rpm`
+  `sudo zypper install ./asciiglow-0.5.0-1.x86_64.rpm`
 
 ffmpeg comes along as a dependency (on Fedora it is `ffmpeg-free`, so the
 openh264 note above still applies). If you installed with `install.sh` before,
@@ -211,7 +219,18 @@ Notes for desktops other than COSMIC and GNOME:
 | `asciiglow --daemon` | the idle watcher (started at login) |
 | `asciiglow --check` | says whether this desktop can run the screensaver |
 
-Logs from the watcher and the saver: `~/.cache/asciiglow/asciiglow.log` (capped at 1 MB).
+### Cache and log
+
+The cache folder is `~/.cache/asciiglow` on Linux and `%LOCALAPPDATA%\asciiglow`
+on Windows. It holds `prepared-videos/` (the converted copies of your videos),
+a `README.txt` that says what is what, and one log, `asciiglow.log`, from the
+watcher and the saver (capped at 1 MB). Settings > Advanced shows the size of
+both, with Clear cache (deletes only the prepared videos, they are made again
+when needed), Open log and Clear log. Settings > About has the version, Check
+for updates, links, credits and what is coming next.
+
+If the machine has no usable GPU, the saver exits instead of showing a broken
+screen.
 
 ## How it works
 
@@ -266,7 +285,8 @@ zip is built by GitHub Actions from this repository.
 - Demo GIF and example clips: free videos from Pexels by Ross Harrison, Magda
   Ehlers and cottonbro studio (details in
   [`assets/CREDITS.md`](assets/CREDITS.md)).
-- Font: DejaVu Sans Mono ([`assets/DejaVu-LICENSE`](assets/DejaVu-LICENSE)).
+- Fonts: DejaVu Sans Mono, and the braille dots subset of DejaVu Sans
+  ([`assets/DejaVu-LICENSE`](assets/DejaVu-LICENSE)).
 
 ## Code signing
 
