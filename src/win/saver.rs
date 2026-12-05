@@ -10,7 +10,7 @@ use crate::debounce::Debounce;
 use crate::dismiss::Dismiss;
 use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
-use crate::show::Show;
+use crate::show::{Show, Showing};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -44,11 +44,16 @@ struct Screen {
     shown: bool,
     window: Arc<Window>,
     id: String,
+    /// Never reused, so it can key `Saver::showing`.
+    serial: usize,
 }
 
 struct Saver {
     // Screens (surfaces) drop before the GPU device.
     screens: Vec<Screen>,
+    /// What each screen shows, so monitors avoid the same item.
+    showing: Showing,
+    next_serial: usize,
     gpu: Option<Gpu>,
     cfg: Config,
     dismiss: Dismiss,
@@ -97,6 +102,8 @@ pub fn run(cfg: Config) -> i32 {
     let now = Instant::now();
     let mut saver = Saver {
         screens: Vec::new(),
+        showing: Showing::default(),
+        next_serial: 0,
         gpu: None,
         cfg,
         dismiss: Dismiss::new(now),
@@ -198,9 +205,11 @@ impl Saver {
         }
         let atlas = Atlas::build(FONT, BRAILLE_FONT, self.cfg.cell_width, self.cfg.cell_height);
         let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, &atlas, self.cfg.bloom_strength);
-        let show = animate.then(|| Show::new(&self.cfg, w, h, false));
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        let show = animate.then(|| Show::new(&self.cfg, w, h, false, self.showing.clone(), serial));
         let resize_wait = Debounce::new(Duration::from_millis(300));
-        self.screens.push(Screen { surface, config, renderer, show, drawn_black: false, resize_wait, window, id, ready, shown: false });
+        self.screens.push(Screen { surface, config, renderer, show, drawn_black: false, resize_wait, window, id, ready, shown: false, serial });
         Ok(())
     }
 
@@ -238,7 +247,7 @@ impl Saver {
                 let at = screen.window.outer_position().map(|p| format!("{},{}", p.x, p.y)).unwrap_or_else(|_| "?".into());
                 eprintln!("saver: {} is {w}x{h} at {at}", screen.id);
                 if screen.show.is_some() {
-                    screen.show = Some(Show::new(&self.cfg, w, h, false));
+                    screen.show = Some(Show::new(&self.cfg, w, h, false, self.showing.clone(), screen.serial));
                 }
             }
             if !screen.ready {

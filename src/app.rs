@@ -6,7 +6,7 @@ use crate::debounce::Debounce;
 use crate::grid::GridParams;
 use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
-use crate::show::Show;
+use crate::show::{Show, Showing};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -104,7 +104,7 @@ impl App {
 
     /// (Re)build the size-dependent state: grid, director, converter.
     fn build_stage(&mut self, w: u32, h: u32) {
-        self.show = Some(Show::new(&self.cfg, w, h, true));
+        self.show = Some(Show::new(&self.cfg, w, h, true, Showing::default(), 0));
     }
 
     fn frame(&mut self) {

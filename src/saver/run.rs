@@ -9,7 +9,7 @@ use crate::config::{self, Config};
 use crate::daemon::watch::NORMAL_CLOSE;
 use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
-use crate::show::Show;
+use crate::show::{Show, Showing};
 use crate::wl::{desktop_mode, monitor_id, Mode};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle, WaylandDisplayHandle, WaylandWindowHandle};
 use smithay_client_toolkit::compositor::{CompositorHandler, CompositorState};
@@ -78,6 +78,8 @@ struct Screen {
     output: wl_output::WlOutput,
     id: String,
     animate: bool,
+    /// Never reused, unlike the index (screens come and go), so it can key `Saver::showing`.
+    serial: usize,
 }
 
 struct Target {
@@ -101,6 +103,9 @@ struct Saver {
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
     screens: Vec<Screen>,
+    /// What each screen shows, so monitors avoid the same item.
+    showing: Showing,
+    next_serial: usize,
     gpu: Option<Gpu>,
     dismiss: Dismiss,
     /// Set when input closed the saver; exit happens at this time.
@@ -192,6 +197,8 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         keyboard: None,
         pointer: None,
         screens: Vec::new(),
+        showing: Showing::default(),
+        next_serial: 0,
         gpu: None,
         dismiss: Dismiss::new(now),
         exit_at: None,
@@ -276,7 +283,9 @@ impl Saver {
             }
         };
         eprintln!("saver: {} {id}", if animate { "animated" } else { "black" });
-        self.screens.push(Screen { target: None, kind, output, id, animate });
+        let serial = self.next_serial;
+        self.next_serial += 1;
+        self.screens.push(Screen { target: None, kind, output, id, animate, serial });
     }
 
     fn screen_index(&self, surface: &wl_surface::WlSurface) -> Option<usize> {
@@ -356,7 +365,8 @@ impl Saver {
         let cfg = &self.cfg;
         let atlas = Atlas::build(FONT, BRAILLE_FONT, cfg.cell_width, cfg.cell_height);
         let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, &atlas, cfg.bloom_strength);
-        let show = self.screens[idx].animate.then(|| Show::new(cfg, w, h, false));
+        let serial = self.screens[idx].serial;
+        let show = self.screens[idx].animate.then(|| Show::new(cfg, w, h, false, self.showing.clone(), serial));
         self.screens[idx].target = Some(Target { surface, config, renderer, show, drawn_black: false });
     }
 

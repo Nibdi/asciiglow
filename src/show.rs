@@ -11,8 +11,9 @@ use crate::scene::{Scene, SceneKind};
 use crate::video::Converter;
 use rand::seq::SliceRandom;
 use rand::RngExt;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const RESCAN: Duration = Duration::from_secs(1);
@@ -30,6 +31,40 @@ impl Item<'_> {
             Item::Media(m) => m.path.clone(),
             Item::Scene(k) => PathBuf::from(format!("scene:{}", k.id())),
         }
+    }
+}
+
+/// Identifies a playable item: the file path, or `scene:<id>`.
+pub type ItemKey = PathBuf;
+
+/// What each screen is showing right now, shared by every screen of one
+/// process so monitors avoid showing the same item at the same time.
+#[derive(Clone, Default)]
+pub struct Showing(Arc<Mutex<HashMap<usize, ItemKey>>>);
+
+impl Showing {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<usize, ItemKey>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Record `key` as what `screen` shows now, replacing its previous item.
+    fn set(&self, screen: usize, key: ItemKey) {
+        self.map().insert(screen, key);
+    }
+
+    /// Forget `screen` (its Show is gone).
+    fn clear(&self, screen: usize) {
+        self.map().remove(&screen);
+    }
+
+    /// Items other screens are showing.
+    fn taken_by_others(&self, screen: usize) -> HashSet<ItemKey> {
+        self.map().iter().filter(|(s, _)| **s != screen).map(|(_, k)| k.clone()).collect()
+    }
+
+    #[cfg(test)]
+    fn current(&self, screen: usize) -> Option<ItemKey> {
+        self.map().get(&screen).cloned()
     }
 }
 
@@ -64,10 +99,20 @@ pub struct Show {
     /// Paths already reported, so each problem is logged once per run.
     reported: HashSet<PathBuf>,
     rng: rand::rngs::ThreadRng,
+    showing: Showing,
+    /// Unique among the live screens sharing `showing`.
+    screen: usize,
+}
+
+impl Drop for Show {
+    fn drop(&mut self) {
+        // A gone screen must not keep an item blocked for the others.
+        self.showing.clear(self.screen);
+    }
 }
 
 impl Show {
-    pub fn new(cfg: &Config, w: u32, h: u32, messages: bool) -> Show {
+    pub fn new(cfg: &Config, w: u32, h: u32, messages: bool, showing: Showing, screen: usize) -> Show {
         let params = GridParams::from_config(cfg, w, h);
         eprintln!("target {w}x{h}: grid {}x{}", params.cols, params.rows);
         let director = Director::new(
@@ -95,6 +140,8 @@ impl Show {
             last_scan: None,
             reported: HashSet::new(),
             rng: rand::rng(),
+            showing,
+            screen,
         }
     }
 
@@ -164,6 +211,12 @@ impl Show {
                 playable.retain(|i| &i.key() != last);
             }
         }
+        // Items another monitor shows go last: used only when nothing else
+        // plays, so a short list never stalls (stable sort keeps the shuffle).
+        let taken = self.showing.taken_by_others(self.screen);
+        if !taken.is_empty() {
+            playable.sort_by_key(|i| taken.contains(&i.key()));
+        }
 
         let p_hash = cache::params_hash(&stage.params, cfg.max_video_secs, cfg.video_fps);
         for entry in playable {
@@ -172,7 +225,9 @@ impl Show {
                 Item::Scene(kind) => {
                     stage.director.set_next(Content::Scene(Scene::new(kind, &stage.params, self.rng.random())));
                     if !stage.director.wants_next() {
-                        self.last_item = Some(entry.key());
+                        let key = entry.key();
+                        self.showing.set(self.screen, key.clone());
+                        self.last_item = Some(key);
                         self.message = None;
                         return;
                     }
@@ -225,6 +280,7 @@ impl Show {
             };
             stage.director.set_next(content);
             if !stage.director.wants_next() {
+                self.showing.set(self.screen, item.path.clone());
                 self.last_item = Some(item.path.clone());
                 self.message = None;
                 return;
@@ -285,7 +341,7 @@ mod tests {
     fn no_message_when_disabled() {
         let d = tempfile::tempdir().unwrap();
         let cfg = cfg_for(d.path());
-        let mut s = Show::new(&cfg, 640, 400, false);
+        let mut s = Show::new(&cfg, 640, 400, false, Showing::default(), 0);
         assert!(run(&mut s, &cfg, 3).is_empty());
     }
 
@@ -293,7 +349,7 @@ mod tests {
     fn message_when_enabled() {
         let d = tempfile::tempdir().unwrap();
         let cfg = cfg_for(d.path());
-        let mut s = Show::new(&cfg, 640, 400, true);
+        let mut s = Show::new(&cfg, 640, 400, true, Showing::default(), 0);
         assert!(!run(&mut s, &cfg, 3).is_empty());
     }
 
@@ -306,10 +362,10 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut cfg = cfg_for(d.path());
         cfg.scenes = vec!["plasma".into()];
-        let mut s = Show::new(&cfg, 640, 400, false);
+        let mut s = Show::new(&cfg, 640, 400, false, Showing::default(), 0);
         assert!(!run(&mut s, &cfg, 4).is_empty());
         // The window plays it too, instead of the "drop pictures" hint.
-        let mut w = Show::new(&cfg, 640, 400, true);
+        let mut w = Show::new(&cfg, 640, 400, true, Showing::default(), 0);
         let out = run(&mut w, &cfg, 4);
         assert!(!out.is_empty() && !is_message(&out));
     }
@@ -319,7 +375,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let mut cfg = cfg_for(d.path());
         cfg.scenes = Vec::new();
-        let mut w = Show::new(&cfg, 640, 400, true);
+        let mut w = Show::new(&cfg, 640, 400, true, Showing::default(), 0);
         assert!(is_message(&run(&mut w, &cfg, 4)));
     }
 
@@ -331,7 +387,7 @@ mod tests {
         let mut green = clip.clone();
         green.colour_style = "green".into();
         // Same show, same moment (dt 0): only the style differs between the two frames.
-        let mut show = Show::new(&clip, 640, 400, false);
+        let mut show = Show::new(&clip, 640, 400, false, Showing::default(), 0);
         run(&mut show, &clip, 6);
         // The director reshuffles order and flicker alpha on every update, so
         // line the frames up by cell position and compare the colour only.
@@ -356,7 +412,7 @@ mod tests {
         let empty = tempfile::tempdir().unwrap();
         let mut cfg = cfg_for(empty.path());
         cfg.colour_style = "green".into();
-        let msg = run(&mut Show::new(&cfg, 640, 400, true), &cfg, 3);
+        let msg = run(&mut Show::new(&cfg, 640, 400, true, Showing::default(), 0), &cfg, 3);
         assert!(!msg.is_empty() && msg.iter().all(|i| i.color == [0.55, 0.55, 0.55, 1.0]));
     }
 
@@ -365,7 +421,55 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255])).save(d.path().join("w.png")).unwrap();
         let cfg = cfg_for(d.path());
-        let mut s = Show::new(&cfg, 640, 400, false);
+        let mut s = Show::new(&cfg, 640, 400, false, Showing::default(), 0);
         assert!(!run(&mut s, &cfg, 4).is_empty());
+    }
+
+    fn three_images() -> tempfile::TempDir {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["a", "b", "c"] {
+            image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255])).save(d.path().join(format!("{n}.png"))).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn two_screens_pick_different_items() {
+        let d = three_images();
+        let cfg = cfg_for(d.path());
+        for _ in 0..20 {
+            let showing = Showing::default();
+            let mut a = Show::new(&cfg, 640, 400, false, showing.clone(), 0);
+            let mut b = Show::new(&cfg, 640, 400, false, showing.clone(), 1);
+            run(&mut a, &cfg, 1);
+            run(&mut b, &cfg, 1);
+            let (ka, kb) = (showing.current(0).expect("a picked"), showing.current(1).expect("b picked"));
+            assert_ne!(ka, kb);
+        }
+    }
+
+    #[test]
+    fn duplicates_allowed_when_items_run_out() {
+        let d = tempfile::tempdir().unwrap();
+        image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255])).save(d.path().join("only.png")).unwrap();
+        let cfg = cfg_for(d.path());
+        let showing = Showing::default();
+        let mut a = Show::new(&cfg, 640, 400, false, showing.clone(), 0);
+        let mut b = Show::new(&cfg, 640, 400, false, showing.clone(), 1);
+        assert!(!run(&mut a, &cfg, 4).is_empty());
+        assert!(!run(&mut b, &cfg, 4).is_empty());
+        assert_eq!(showing.current(0), showing.current(1));
+    }
+
+    #[test]
+    fn dropped_show_frees_its_item() {
+        let d = three_images();
+        let cfg = cfg_for(d.path());
+        let showing = Showing::default();
+        let mut a = Show::new(&cfg, 640, 400, false, showing.clone(), 0);
+        run(&mut a, &cfg, 1);
+        assert!(showing.current(0).is_some());
+        drop(a);
+        assert!(showing.current(0).is_none());
     }
 }
