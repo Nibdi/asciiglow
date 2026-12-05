@@ -120,6 +120,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
     let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, std::sync::Arc::clone(&term));
     let cache = config::cache_dir();
     let _ = std::fs::create_dir_all(&cache);
+    crate::cachedir::tidy_logged(&cache);
     let lock = match std::fs::File::create(cache.join("saver.lock")) {
         Ok(f) => f,
         Err(e) => {

@@ -101,9 +101,10 @@ pub fn run(path: PathBuf) {
         Ok(c) => (c, None),
         Err(e) => (Config::default(), Some(e)),
     };
+    crate::cachedir::tidy_logged(&config::cache_dir());
     let examples: Vec<Option<PathBuf>> = crate::example::EXAMPLES
         .iter()
-        .map(|ex| match crate::example::ensure_example(&config::cache_dir(), ex) {
+        .map(|ex| match crate::example::ensure_example(&config::examples_dir(), ex) {
             Ok(p) => Some(p),
             Err(e) => {
                 eprintln!("could not write the example clip {}: {e}", ex.file);

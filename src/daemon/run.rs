@@ -26,6 +26,7 @@ struct State {
 pub fn run() -> i32 {
     let cache = config::cache_dir();
     let _ = std::fs::create_dir_all(&cache);
+    crate::cachedir::tidy_logged(&cache);
     let lock = match std::fs::File::create(cache.join("daemon.lock")) {
         Ok(f) => f,
         Err(e) => {

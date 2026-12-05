@@ -49,7 +49,7 @@ impl Show {
             rand::random(),
         );
         let converter = Converter::spawn(
-            config::cache_dir(),
+            config::prepared_dir(),
             params.clone(),
             cfg.max_video_secs,
             cfg.video_fps,
@@ -106,7 +106,7 @@ impl Show {
         // The screensaver (no messages) plays the bundled examples rather than
         // sitting on a black screen; the window keeps its "drop pictures" hint.
         if items.is_empty() && !self.messages {
-            let examples = crate::example::ensure_examples(&config::cache_dir());
+            let examples = crate::example::ensure_examples(&config::examples_dir());
             if self.reported.insert(cfg.folder.clone()) {
                 eprintln!("media folder {} is missing or empty: playing the built-in examples", cfg.folder.display());
             }
@@ -157,7 +157,7 @@ impl Show {
                 MediaKind::Video => {
                     let loaded = cache::key_for_file(&item.path, p_hash)
                         .ok()
-                        .and_then(|k| cache::load(&config::cache_dir(), &k));
+                        .and_then(|k| cache::load(&config::prepared_dir(), &k));
                     match loaded {
                         Some(v) => {
                             if v.too_big && self.reported.insert(item.path.with_extension("too-big")) {

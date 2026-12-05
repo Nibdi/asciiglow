@@ -50,14 +50,17 @@ command -v update-desktop-database >/dev/null && update-desktop-database "$APPS"
 
 "$BIN" --install-screen-off
 
+# The program writes its own log ($CACHE/asciiglow.log); older installs
+# redirected the daemon into daemon.log.
+rm -f "$CACHE/daemon.log"
+
 # Start it as its own user service: a process started from a terminal is
 # stopped when that terminal window closes.
 if command -v systemd-run >/dev/null && systemd-run --user --quiet --collect \
-    -p StandardOutput="truncate:$CACHE/daemon.log" -p StandardError=inherit \
     "$BIN" --daemon 2>/dev/null; then
     :
 else
-    setsid -f "$BIN" --daemon > "$CACHE/daemon.log" 2>&1 < /dev/null
+    setsid -f "$BIN" --daemon > /dev/null 2>&1 < /dev/null
 fi
 echo "Installed $BIN"
 echo "The screensaver watcher is running. Settings: ASCII Glow Settings in the app menu."

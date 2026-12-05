@@ -4,6 +4,7 @@
 mod anim;
 mod app;
 mod cache;
+mod cachedir;
 mod config;
 #[cfg(target_os = "linux")]
 mod daemon;
@@ -125,6 +126,8 @@ fn linux_flags() -> bool {
         return true;
     }
     if std::env::args().any(|a| a == "--daemon") {
+        // The daemon has no terminal of its own; the saver it starts inherits the log.
+        log_to_file();
         std::process::exit(daemon::run());
     }
     if std::env::args().any(|a| a == "--saver") {
@@ -139,24 +142,42 @@ fn linux_flags() -> bool {
     false
 }
 
-/// Windows: there is no console, so messages go to
-/// %LOCALAPPDATA%\asciiglow\asciiglow.log (started fresh each run).
-#[cfg(windows)]
+/// Send stderr and stdout to the one capped log, `config::log_file()`, and
+/// write a start line. Windows has no console; on Linux this is the daemon,
+/// whose saver children inherit it.
 fn log_to_file() {
-    use std::os::windows::io::IntoRawHandle;
-    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
-    let dir = config::cache_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    if let Ok(mut f) = logfile::open_log(&dir.join("asciiglow.log"), 1024 * 1024) {
+    let _ = std::fs::create_dir_all(config::cache_dir());
+    if let Ok(mut f) = logfile::open_log(&config::log_file(), 1024 * 1024) {
         use std::io::Write;
         let args: Vec<String> = std::env::args().skip(1).collect();
         let _ = writeln!(f, "--- {} start: {} (pid {})", logfile::local_stamp(), args.join(" "), std::process::id());
-        let h = f.into_raw_handle();
-        // SAFETY: h is a valid file handle that stays open for the process.
-        unsafe {
-            SetStdHandle(STD_ERROR_HANDLE, h);
-            SetStdHandle(STD_OUTPUT_HANDLE, h);
-        }
+        redirect_std(f);
+    }
+}
+
+#[cfg(windows)]
+fn redirect_std(f: std::fs::File) {
+    use std::os::windows::io::IntoRawHandle;
+    use windows_sys::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE};
+    let h = f.into_raw_handle();
+    // SAFETY: h is a valid file handle that stays open for the process.
+    unsafe {
+        SetStdHandle(STD_ERROR_HANDLE, h);
+        SetStdHandle(STD_OUTPUT_HANDLE, h);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn redirect_std(f: std::fs::File) {
+    use std::os::fd::AsRawFd;
+    unsafe extern "C" {
+        fn dup2(old: i32, new: i32) -> i32;
+    }
+    // SAFETY: f is an open file (append mode); dup2 copies it onto stdout and
+    // stderr, which share its offset and append flag, then f can close.
+    unsafe {
+        dup2(f.as_raw_fd(), 1);
+        dup2(f.as_raw_fd(), 2);
     }
 }
 

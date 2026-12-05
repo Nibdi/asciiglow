@@ -75,6 +75,7 @@ const QUIET_AFTER_CHANGE: Duration = Duration::from_secs(1);
 pub fn run(cfg: Config) -> i32 {
     let cache = config::cache_dir();
     let _ = std::fs::create_dir_all(&cache);
+    crate::cachedir::tidy_logged(&cache);
     let lock = match std::fs::File::create(cache.join("saver.lock")) {
         Ok(f) => f,
         Err(e) => {

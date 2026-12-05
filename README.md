@@ -206,7 +206,7 @@ Notes for desktops other than COSMIC and GNOME:
 | `asciiglow --daemon` | the idle watcher (started at login) |
 | `asciiglow --check` | says whether this desktop can run the screensaver |
 
-Logs from the watcher: `~/.cache/asciiglow/daemon.log`.
+Logs from the watcher and the saver: `~/.cache/asciiglow/asciiglow.log` (capped at 1 MB).
 
 ## How it works
 

@@ -239,6 +239,21 @@ pub fn cache_dir() -> PathBuf {
     paths().cache
 }
 
+/// Where the prepared (converted) videos live.
+pub fn prepared_dir() -> PathBuf {
+    cache_dir().join("prepared-videos")
+}
+
+/// Where the built-in example clips are written.
+pub fn examples_dir() -> PathBuf {
+    cache_dir().join("examples")
+}
+
+/// The one log file (capped, see `logfile::open_log`).
+pub fn log_file() -> PathBuf {
+    cache_dir().join("asciiglow.log")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
