@@ -608,7 +608,7 @@ pub fn omarchy_check_note(ms: u64) -> String {
 }
 
 /// Settings note under "Blank after" when Omarchy is taken over.
-pub const OMARCHY_SETTINGS_NOTE: &str = "ASCII Glow keeps Omarchy's lock time in step with this and has turned Omarchy's own screensaver off. Removing ASCII Glow puts both back.";
+pub const OMARCHY_SETTINGS_NOTE: &str = "ASCII Glow raises Omarchy's lock time when you lengthen the times here, and has turned Omarchy's own screensaver off. It never lowers the lock. Removing ASCII Glow puts both back.";
 
 /// The notification shown after the watcher took over `b` on first run.
 pub fn notify_text_for(b: Backend, to_ms: u64) -> String {
@@ -1254,5 +1254,12 @@ mod tests {
         assert_eq!(notify_text_for(Backend::Cosmic, 2_100_000), notify_text(2_100_000));
         let s = describe_for(Backend::Omarchy, &Outcome::Changed { from_ms: 300_000, to_ms: 2_100_000 });
         assert_eq!(s, "Omarchy lock changed from 5 min to 35 min.");
+    }
+
+    #[test]
+    fn omarchy_note_says_the_lock_is_only_raised() {
+        assert!(OMARCHY_SETTINGS_NOTE.contains("raises Omarchy's lock"), "{OMARCHY_SETTINGS_NOTE}");
+        assert!(OMARCHY_SETTINGS_NOTE.contains("never lowers"), "{OMARCHY_SETTINGS_NOTE}");
+        assert!(!OMARCHY_SETTINGS_NOTE.contains("in step"), "{OMARCHY_SETTINGS_NOTE}");
     }
 }

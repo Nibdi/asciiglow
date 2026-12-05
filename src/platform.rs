@@ -39,7 +39,7 @@ pub fn after_save(cfg: &Config) -> Option<String> {
     }
 }
 
-/// Save note when COSMIC's file is absent: Omarchy (its lock kept in step), GNOME
+/// Save note when COSMIC's file is absent: Omarchy (its lock raised), GNOME
 /// (kept in step, plus the suspend warning) or another desktop (the generic advice).
 #[cfg(target_os = "linux")]
 fn gnome_or_other_note(ms: u64) -> String {

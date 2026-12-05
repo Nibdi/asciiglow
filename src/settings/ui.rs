@@ -289,7 +289,7 @@ fn advanced(ui: &mut Ui, c: &mut Config, info: &PageInfo) -> UiActions {
         actions.browse_folder = ui.button("Browse...").clicked();
     });
     help(ui, "The folder of pictures and videos the screensaver plays.");
-    slider(ui, "Picture hold", "Pictures only: seconds each picture stays on the screen.", &mut c.hold_secs, 1.0..=60.0, " s");
+    slider(ui, "Picture hold", "Pictures and built-in scenes: seconds each stays on the screen.", &mut c.hold_secs, 1.0..=60.0, " s");
     slider(ui, "Max video length", "Only the first this-many seconds of a longer video are used.", &mut c.max_video_secs, 5.0..=300.0, " s");
     whole(ui, "Video frame rate", "Frames per second taken from each video. Lower uses less memory.", &mut c.video_fps, 5..=60, " fps");
     whole(ui, "Frame rate cap", "The most times per second the screen is redrawn.", &mut c.fps_cap, 15..=175, " fps");
@@ -590,6 +590,15 @@ mod tests {
         let want = "Videos and scenes only: the shortest time a letter stays before it may change. Higher looks calmer, 0 updates every frame.";
         assert!(texts.iter().any(|t| t == want), "{texts:?}");
         assert!(!texts.iter().any(|t| t.starts_with("Videos only")), "{texts:?}");
+    }
+
+    #[test]
+    fn picture_hold_help_mentions_scenes() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Advanced);
+        let want = "Pictures and built-in scenes: seconds each stays on the screen.";
+        assert!(texts.iter().any(|t| t == want), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Pictures only")), "{texts:?}");
     }
 
     #[test]

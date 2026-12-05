@@ -206,17 +206,16 @@ impl Show {
             .chain(enabled_scenes(cfg).into_iter().map(Item::Scene))
             .collect();
         playable.shuffle(&mut self.rng);
-        if playable.len() >= 2 {
-            if let Some(last) = &self.last_item {
-                playable.retain(|i| &i.key() != last);
-            }
-        }
-        // Items another monitor shows go last: used only when nothing else
-        // plays, so a short list never stalls (stable sort keeps the shuffle).
+        // Best first: items no other monitor shows, then this screen's own
+        // last item (a repeat on the same monitor beats a duplicate across
+        // monitors). Used only when nothing else plays, so a short list never
+        // stalls (stable sort keeps the shuffle).
         let taken = self.showing.taken_by_others(self.screen);
-        if !taken.is_empty() {
-            playable.sort_by_key(|i| taken.contains(&i.key()));
-        }
+        let last = self.last_item.clone();
+        playable.sort_by_key(|i| {
+            let k = i.key();
+            (taken.contains(&k), last.as_ref() == Some(&k))
+        });
 
         let p_hash = cache::params_hash(&stage.params, cfg.max_video_secs, cfg.video_fps);
         for entry in playable {
@@ -445,6 +444,28 @@ mod tests {
             run(&mut b, &cfg, 1);
             let (ka, kb) = (showing.current(0).expect("a picked"), showing.current(1).expect("b picked"));
             assert_ne!(ka, kb);
+        }
+    }
+
+    #[test]
+    fn two_items_two_screens_never_duplicate() {
+        let d = tempfile::tempdir().unwrap();
+        for n in ["a", "b"] {
+            image::RgbImage::from_pixel(64, 64, image::Rgb([255, 255, 255])).save(d.path().join(format!("{n}.png"))).unwrap();
+        }
+        let cfg = cfg_for(d.path());
+        let showing = Showing::default();
+        let mut a = Show::new(&cfg, 640, 400, false, showing.clone(), 0);
+        let mut b = Show::new(&cfg, 640, 400, false, showing.clone(), 1);
+        run(&mut a, &cfg, 1);
+        run(&mut b, &cfg, 1);
+        for round in 0..20 {
+            for (show, name) in [(&mut a, "a"), (&mut b, "b")] {
+                show.skip();
+                run(show, &cfg, 40);
+                let (ka, kb) = (showing.current(0).unwrap(), showing.current(1).unwrap());
+                assert_ne!(ka, kb, "round {round}: after {name} switched, both show {ka:?}");
+            }
         }
     }
 

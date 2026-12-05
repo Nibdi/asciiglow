@@ -17,20 +17,43 @@ pub fn file_size(path: &Path) -> u64 {
 }
 
 /// Delete the `*.vg` files in `dir` and nothing else. Returns the bytes freed;
-/// a missing folder has nothing to clear.
+/// a missing folder has nothing to clear. A file that cannot be deleted is
+/// skipped (and counted in the log) so the rest still go; the error is
+/// returned only when nothing could be removed.
 pub fn clear_prepared(dir: &Path) -> io::Result<u64> {
+    clear_vg_with(dir, |p| std::fs::remove_file(p))
+}
+
+fn clear_vg_with(dir: &Path, remove: impl Fn(&Path) -> io::Result<()>) -> io::Result<u64> {
     let entries = match std::fs::read_dir(dir) {
         Ok(rd) => rd,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e),
     };
-    let mut freed = 0;
+    let (mut freed, mut removed, mut skipped) = (0, 0u32, 0u32);
+    let mut first_err = None;
     for e in entries.flatten() {
         let path = e.path();
         if path.extension().is_some_and(|x| x == "vg") && path.is_file() {
             let len = e.metadata().map(|m| m.len()).unwrap_or(0);
-            std::fs::remove_file(&path)?;
-            freed += len;
+            match remove(&path) {
+                Ok(()) => {
+                    freed += len;
+                    removed += 1;
+                }
+                Err(err) => {
+                    skipped += 1;
+                    first_err.get_or_insert(err);
+                }
+            }
+        }
+    }
+    if skipped > 0 {
+        eprintln!("clear cache: could not delete {skipped} prepared file(s)");
+        if removed == 0 {
+            if let Some(err) = first_err {
+                return Err(err);
+            }
         }
     }
     Ok(freed)
@@ -93,6 +116,30 @@ mod tests {
         assert!(d.join("keep.mp4").exists());
         assert_eq!(dir_size(&d), 999);
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn clear_prepared_skips_a_file_it_cannot_delete() {
+        let d = temp("stuck");
+        for n in ["a.vg", "stuck.vg", "z.vg"] {
+            std::fs::write(d.join(n), vec![0u8; 10]).unwrap();
+        }
+        let fail_stuck = |p: &Path| {
+            if p.file_name().is_some_and(|n| n == "stuck.vg") {
+                Err(io::Error::new(io::ErrorKind::PermissionDenied, "locked"))
+            } else {
+                std::fs::remove_file(p)
+            }
+        };
+        assert_eq!(clear_vg_with(&d, fail_stuck).unwrap(), 20);
+        assert!(!d.join("a.vg").exists() && !d.join("z.vg").exists());
+        assert!(d.join("stuck.vg").exists());
+        // Nothing removable at all: the failure is reported.
+        let d2 = temp("allstuck");
+        std::fs::write(d2.join("stuck.vg"), vec![0u8; 10]).unwrap();
+        assert!(clear_vg_with(&d2, fail_stuck).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&d2);
     }
 
     #[test]
