@@ -122,8 +122,8 @@ struct Host {
 
 pub fn run(path: PathBuf) {
     let (cfg, load_error) = match config::load_raw(&path) {
-        Ok(c) => (c, None),
-        Err(e) => (Config::default(), Some(e)),
+        Ok(c) => (with_os_values(c), None),
+        Err(e) => (with_os_values(Config::default()), Some(e)),
     };
     crate::cachedir::tidy_logged(&config::cache_dir());
     let examples: Vec<Option<PathBuf>> = crate::example::EXAMPLES
@@ -195,6 +195,18 @@ pub fn run(path: PathBuf) {
     if let Err(e) = event_loop.run_app(&mut host) {
         eprintln!("event loop error: {e}");
     }
+}
+
+/// The config with values the system keeps itself: on Windows the
+/// screensaver wait time and lock live in Windows' own settings.
+fn with_os_values(c: Config) -> Config {
+    #[cfg(windows)]
+    let c = {
+        let mut c = c;
+        crate::win::power::apply_saver_values(&mut c, crate::win::power::read_saver_values());
+        c
+    };
+    c
 }
 
 fn unsaved(a: &Config, b: &Config) -> bool {
@@ -434,32 +446,21 @@ impl Host {
             ui.add_space(8.0);
             ui.label(egui::RichText::new("Preview").weak());
             ui.horizontal_wrapped(|ui| {
-                for (i, ex) in crate::example::EXAMPLES.iter().enumerate() {
-                    let ok = self.examples.get(i).is_some_and(Option::is_some);
-                    if ui.add_enabled(ok, egui::Button::selectable(self.clip == i, ex.name)).clicked() && self.clip != i {
-                        pick = Some(i);
-                    }
-                }
-                for (j, kind) in SceneKind::ALL.iter().enumerate() {
-                    let i = crate::example::EXAMPLES.len() + j;
-                    if ui.add(egui::Button::selectable(self.clip == i, kind.label())).clicked() && self.clip != i {
-                        pick = Some(i);
-                    }
-                }
-            });
-            ui.horizontal_wrapped(|ui| {
-                // Faint dividers between screens, but only when every screen fits on
-                // one line: once the row wraps, a divider would end up at a line edge.
+                let ok: Vec<bool> = self.examples.iter().map(Option::is_some).collect();
+                pick = ui::show_picker(ui, self.clip, &ok);
+                // Faint dividers before and between screens, but only when every
+                // screen fits on this line: once the row wraps, a divider would
+                // end up at a line edge.
                 let labels: Vec<String> = self.screens.iter().map(|&(w, h)| screens::label(w, h)).collect();
                 let measure = |s: &str, style: egui::TextStyle| {
                     ui.painter().layout_no_wrap(s.to_owned(), style.resolve(ui.style()), egui::Color32::WHITE).size().x
                 };
                 let gap = ui.spacing().item_spacing.x;
-                let buttons: f32 = labels.iter().map(|l| measure(l, egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x).sum();
-                let gaps = labels.len().saturating_sub(1) as f32;
-                let one_line = buttons + gaps * (measure("|", egui::TextStyle::Body) + 2.0 * gap) <= ui.available_width();
+                let buttons: f32 = labels.iter().map(|l| measure(l, egui::TextStyle::Button) + 2.0 * ui.spacing().button_padding.x + gap).sum();
+                let dividers = labels.len() as f32 * (measure("|", egui::TextStyle::Body) + gap);
+                let one_line = buttons + dividers <= ui.available_width();
                 for (i, text) in labels.into_iter().enumerate() {
-                    if i > 0 && one_line {
+                    if one_line {
                         ui.label(egui::RichText::new("|").weak());
                     }
                     if ui.add(egui::Button::selectable(i == self.screen, text)).clicked() && i != self.screen {
@@ -593,7 +594,7 @@ impl Host {
                 Err(e) => self.load_error = Some(format!("could not save: {e}")),
             },
             Some("revert") => {
-                if let Ok(c) = config::load_raw(&self.path) {
+                if let Ok(c) = config::load_raw(&self.path).map(with_os_values) {
                     self.edited = c.clone();
                     self.saved = c;
                 }
@@ -632,15 +633,23 @@ impl Host {
         let Some(gfx) = self.gfx.as_mut() else { return };
         let raw = gfx.egui_state.take_egui_input(&gfx.window);
         let ctx = self.egui_ctx.clone();
-        let out = ctx.run_ui(raw, |ui| self.ui(ui));
-        let Some(gfx) = self.gfx.as_mut() else { return };
+        let mut out = ctx.run_ui(raw, |ui| self.ui(ui));
+        // Taken out and cleared once handled: epaint asserts (debug builds) that
+        // a dropped TexturesDelta holds nothing, on every return path.
+        let mut textures = std::mem::take(&mut out.textures_delta);
+        let free = std::mem::take(&mut textures.free);
+        let Some(gfx) = self.gfx.as_mut() else {
+            textures.clear();
+            return;
+        };
         gfx.egui_state.handle_platform_output(&gfx.window, out.platform_output);
         let jobs = ctx.tessellate(out.shapes, out.pixels_per_point);
-        for (id, deltas) in &out.textures_delta.set {
+        for (id, deltas) in &textures.set {
             for delta in deltas {
                 gfx.egui_rend.update_texture(&gfx.device, &gfx.queue, *id, delta);
             }
         }
+        textures.clear();
         let frame = match gfx.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
             _ => {
@@ -678,7 +687,7 @@ impl Host {
         gfx.queue.present(frame);
         static FIRST: std::sync::Once = std::sync::Once::new();
         FIRST.call_once(|| eprintln!("settings: first frame {} ms after start", crate::logfile::ms_since_start()));
-        for id in &out.textures_delta.free {
+        for id in &free {
             gfx.egui_rend.free_texture(id);
         }
     }

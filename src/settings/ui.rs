@@ -181,20 +181,261 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
     actions
 }
 
+/// Colour styles as stored in the config, with the names Settings shows.
+pub const COLOUR_STYLES: [(&str, &str); 5] = [
+    ("clip", "Clip colours"),
+    ("green", "Green terminal"),
+    ("amber", "Amber CRT"),
+    ("white", "Plain white"),
+    ("custom", "Your own colour"),
+];
+
+/// The name of a colour style; anything unknown plays as clip colours.
+pub fn colour_name(style: &str) -> &'static str {
+    COLOUR_STYLES.iter().find(|(id, _)| *id == style).map_or(COLOUR_STYLES[0].1, |(_, name)| name)
+}
+
+/// The style after the "Your own colour" widgets ran: any change to the colour
+/// selects it. Compares values, so it works whichever widget made the change.
+pub fn style_after_own_colour(style: &str, before: [u8; 3], after: [u8; 3]) -> String {
+    if before != after { "custom".to_string() } else { style.to_string() }
+}
+
+pub fn hex_of([r, g, b]: [u8; 3]) -> String {
+    format!("#{r:02X}{g:02X}{b:02X}")
+}
+
+/// `#1B22E0` or `1b22e0`; None for anything else.
+pub fn parse_hex(text: &str) -> Option<[u8; 3]> {
+    let t = text.trim();
+    let t = t.strip_prefix('#').unwrap_or(t);
+    if t.len() != 6 || !t.chars().all(|ch| ch.is_ascii_hexdigit()) {
+        return None;
+    }
+    let byte = |i: usize| u8::from_str_radix(&t[i..i + 2], 16).ok();
+    Some([byte(0)?, byte(2)?, byte(4)?])
+}
+
+pub fn colour_popup_id() -> egui::Id {
+    egui::Id::unique("colour_popup")
+}
+
+pub fn show_popup_id() -> egui::Id {
+    egui::Id::unique("show_popup")
+}
+
+/// The colours a style's swatch shows: three stripes for the clip's own colours.
+fn swatch_colours(style: &str, custom: [u8; 3]) -> Vec<egui::Color32> {
+    match crate::colour::base(style, custom) {
+        Some(rgb) => {
+            let [r, g, b] = rgb.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            vec![egui::Color32::from_rgb(r, g, b)]
+        }
+        None => vec![egui::Color32::from_rgb(230, 80, 90), egui::Color32::from_rgb(90, 200, 120), egui::Color32::from_rgb(80, 140, 240)],
+    }
+}
+
+const SWATCH: f32 = 16.0;
+
+fn paint_swatch(painter: &egui::Painter, rect: egui::Rect, colours: &[egui::Color32]) {
+    let w = rect.width() / colours.len() as f32;
+    for (i, c) in colours.iter().enumerate() {
+        let x = rect.left() + w * i as f32;
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(x, rect.top()), egui::pos2(x + w, rect.bottom())), 0.0, *c);
+    }
+    painter.rect_stroke(rect, 2.0, egui::Stroke::new(1.0, egui::Color32::from_gray(90)), egui::StrokeKind::Inside);
+}
+
+/// A button with an optional swatch, `text` and a small down arrow. The arrow
+/// is painted, so it never depends on a font having an arrow glyph.
+fn dropdown_button(ui: &mut Ui, swatch: Option<&[egui::Color32]>, text: &str, open: bool) -> egui::Response {
+    let pad = ui.spacing().button_padding;
+    let galley = egui::WidgetText::from(text).into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, TextStyle::Button);
+    let swatch_w = if swatch.is_some() { SWATCH + 8.0 } else { 0.0 };
+    let arrow_w = 10.0;
+    let size = egui::vec2(
+        pad.x * 2.0 + swatch_w + galley.size().x + 10.0 + arrow_w,
+        (galley.size().y + pad.y * 2.0).max(ui.spacing().interact_size.y),
+    );
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    if ui.is_rect_visible(rect) {
+        let v = if open { ui.visuals().widgets.open } else { *ui.style().interact(&response) };
+        let painter = ui.painter();
+        painter.rect(rect.expand(v.expansion), v.corner_radius, v.weak_bg_fill, v.bg_stroke, egui::StrokeKind::Inside);
+        let mut x = rect.left() + pad.x;
+        if let Some(colours) = swatch {
+            paint_swatch(painter, egui::Rect::from_min_size(egui::pos2(x, rect.center().y - SWATCH / 2.0), egui::vec2(SWATCH, SWATCH)), colours);
+            x += swatch_w;
+        }
+        painter.galley(egui::pos2(x, rect.center().y - galley.size().y / 2.0), galley, v.text_color());
+        let c = egui::pos2(rect.right() - pad.x - arrow_w / 2.0, rect.center().y);
+        let h = arrow_w / 2.0;
+        let points = vec![egui::pos2(c.x - h, c.y - h * 0.5), egui::pos2(c.x + h, c.y - h * 0.5), egui::pos2(c.x, c.y + h * 0.6)];
+        painter.add(egui::Shape::convex_polygon(points, v.fg_stroke.color, egui::Stroke::NONE));
+    }
+    response
+}
+
+fn popup_heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).small().strong());
+}
+
+/// The Colour row: one button with the current style, opening the presets and
+/// the picker for your own colour.
+fn colour_picker(ui: &mut Ui, c: &mut Config) {
+    let id = colour_popup_id();
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    let response = dropdown_button(ui, Some(&swatch_colours(&c.colour_style, c.custom_colour)), colour_name(&c.colour_style), open);
+    egui::Popup::menu(&response)
+        .id(id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_min_width(300.0);
+            popup_heading(ui, "Presets");
+            for (style, name) in COLOUR_STYLES {
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(SWATCH, SWATCH), egui::Sense::hover());
+                    paint_swatch(ui.painter(), rect, &swatch_colours(style, c.custom_colour));
+                    if ui.selectable_label(c.colour_style == style, name).clicked() {
+                        c.colour_style = style.to_string();
+                    }
+                });
+            }
+            ui.separator();
+            popup_heading(ui, "Your own colour");
+            let before = c.custom_colour;
+            colour_square(ui, &mut c.custom_colour);
+            colour_values(ui, &mut c.custom_colour);
+            c.colour_style = style_after_own_colour(&c.colour_style, before, c.custom_colour);
+        });
+}
+
+/// A saturation/value square and a hue bar for `rgb`.
+fn colour_square(ui: &mut Ui, rgb: &mut [u8; 3]) {
+    use egui::ecolor::HsvaGamma;
+    let mem = egui::Id::unique("own_colour_hsv");
+    let as_rgb = |h: HsvaGamma| {
+        let c = egui::Color32::from(h);
+        [c.r(), c.g(), c.b()]
+    };
+    // Keep the hue while the colour is grey or black, where rgb has none.
+    let mut hsv = ui
+        .data(|d| d.get_temp::<HsvaGamma>(mem))
+        .filter(|h| as_rgb(*h) == *rgb)
+        .unwrap_or_else(|| HsvaGamma::from(egui::Color32::from_rgb(rgb[0], rgb[1], rgb[2])));
+    let start = hsv;
+    let width = 300.0;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 150.0), egui::Sense::click_and_drag());
+    if let Some(p) = response.interact_pointer_pos() {
+        hsv.s = ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
+        hsv.v = 1.0 - ((p.y - rect.top()) / rect.height()).clamp(0.0, 1.0);
+    }
+    let h = hsv.h;
+    gradient(ui, rect, 24, 24, |x, y| HsvaGamma { h, s: x, v: 1.0 - y, a: 1.0 }.into());
+    let dot = egui::pos2(rect.left() + hsv.s * rect.width(), rect.top() + (1.0 - hsv.v) * rect.height());
+    ui.painter().circle_stroke(dot, 6.0, egui::Stroke::new(2.0, egui::Color32::WHITE));
+    let (bar, response) = ui.allocate_exact_size(egui::vec2(width, 18.0), egui::Sense::click_and_drag());
+    if let Some(p) = response.interact_pointer_pos() {
+        hsv.h = ((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0);
+    }
+    gradient(ui, bar, 36, 1, |x, _| HsvaGamma { h: x, s: 1.0, v: 1.0, a: 1.0 }.into());
+    let x = bar.left() + hsv.h * bar.width();
+    ui.painter().rect_stroke(
+        egui::Rect::from_center_size(egui::pos2(x, bar.center().y), egui::vec2(6.0, bar.height() + 4.0)),
+        2.0,
+        egui::Stroke::new(2.0, egui::Color32::WHITE),
+        egui::StrokeKind::Outside,
+    );
+    // Only a drag or click here writes: the colour is never rewritten by
+    // the trip through hue, saturation and value alone.
+    if hsv != start {
+        *rgb = as_rgb(hsv);
+    }
+    ui.data_mut(|d| d.insert_temp(mem, hsv));
+}
+
+/// Fill `rect` with a mesh whose colour at (x, y), each 0..1, is `colour_at`.
+fn gradient(ui: &Ui, rect: egui::Rect, nx: u32, ny: u32, colour_at: impl Fn(f32, f32) -> egui::Color32) {
+    let mut mesh = egui::Mesh::default();
+    for yi in 0..=ny {
+        for xi in 0..=nx {
+            let (fx, fy) = (xi as f32 / nx as f32, yi as f32 / ny as f32);
+            mesh.colored_vertex(egui::pos2(rect.left() + fx * rect.width(), rect.top() + fy * rect.height()), colour_at(fx, fy));
+        }
+    }
+    for yi in 0..ny {
+        for xi in 0..nx {
+            let i = yi * (nx + 1) + xi;
+            mesh.add_triangle(i, i + 1, i + nx + 1);
+            mesh.add_triangle(i + 1, i + nx + 2, i + nx + 1);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+}
+
+/// `R 27 | G 34 | B 224 | #1B22E0`, all editable.
+fn colour_values(ui: &mut Ui, rgb: &mut [u8; 3]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        for (i, prefix) in ["R ", "G ", "B "].into_iter().enumerate() {
+            ui.add(egui::DragValue::new(&mut rgb[i]).prefix(prefix).range(0..=255).speed(0.5));
+            ui.label(RichText::new("|").weak());
+        }
+        let edit_id = egui::Id::unique("own_colour_hex");
+        let mem = edit_id.with("text");
+        // While typing, keep the half-typed text; otherwise follow the colour.
+        let mut text = if ui.memory(|m| m.has_focus(edit_id)) {
+            ui.data(|d| d.get_temp::<String>(mem)).unwrap_or_else(|| hex_of(*rgb))
+        } else {
+            hex_of(*rgb)
+        };
+        if ui.add(egui::TextEdit::singleline(&mut text).id(edit_id).desired_width(80.0)).changed()
+            && let Some(v) = parse_hex(&text)
+        {
+            *rgb = v;
+        }
+        ui.data_mut(|d| d.insert_temp(mem, text));
+    });
+}
+
+/// The preview's "Show" choice: example clips, then built-in scenes. `current`
+/// and the result are EXAMPLES indexes, or past them SceneKind::ALL indexes.
+/// `ok`: which example clips could be written. Returns a new choice.
+pub fn show_picker(ui: &mut Ui, current: usize, ok: &[bool]) -> Option<usize> {
+    let clips = crate::example::EXAMPLES.len();
+    let name = match current.checked_sub(clips) {
+        None => crate::example::EXAMPLES.get(current).map_or("", |ex| ex.name),
+        Some(j) => SceneKind::ALL.get(j).map_or("", |k| k.label()),
+    };
+    let mut pick = None;
+    ui.label("Show");
+    let id = show_popup_id();
+    let open = egui::Popup::is_id_open(ui.ctx(), id);
+    let response = dropdown_button(ui, None, name, open);
+    egui::Popup::menu(&response).id(id).show(|ui| {
+        ui.set_min_width(180.0);
+        popup_heading(ui, "Example clips");
+        for (i, ex) in crate::example::EXAMPLES.iter().enumerate() {
+            let enabled = ok.get(i).copied().unwrap_or(false);
+            if ui.add_enabled(enabled, egui::Button::selectable(current == i, ex.name)).clicked() {
+                pick = Some(i);
+            }
+        }
+        ui.separator();
+        popup_heading(ui, "Built-in scenes");
+        for (j, kind) in SceneKind::ALL.iter().enumerate() {
+            if ui.add(egui::Button::selectable(current == clips + j, kind.label())).clicked() {
+                pick = Some(clips + j);
+            }
+        }
+    });
+    pick.filter(|&i| i != current)
+}
+
 fn look(ui: &mut Ui, c: &mut Config) {
-    ui.horizontal_wrapped(|ui| {
+    ui.horizontal(|ui| {
         ui.label("Colour");
-        ui.radio_value(&mut c.colour_style, "clip".to_string(), "Clip colours");
-        ui.radio_value(&mut c.colour_style, "green".to_string(), "Green terminal");
-        ui.radio_value(&mut c.colour_style, "amber".to_string(), "Amber CRT");
-        ui.radio_value(&mut c.colour_style, "white".to_string(), "Plain white");
-        let custom = c.colour_style == "custom";
-        if ui.selectable_label(custom, "Pick colour").clicked() {
-            c.colour_style = "custom".to_string();
-        }
-        if egui::widgets::color_picker::color_edit_button_srgb(ui, &mut c.custom_colour).changed() {
-            c.colour_style = "custom".to_string();
-        }
+        colour_picker(ui, c);
     });
     help(ui, "Draw every letter in the clip's own colours, or in one colour like an old terminal.");
     ui.add_enabled_ui(!c.braille, |ui| {
@@ -391,11 +632,15 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
     }
 }
 
+const START_HELP: &str = "Minutes without mouse or keyboard input before the screensaver starts. Playing videos and games hold it off.";
+
 fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform) -> UiActions {
     let mut actions = UiActions::default();
-    if platform == Platform::Linux {
-        slider(ui, "Start after", "Minutes without mouse or keyboard input before the screensaver starts. Playing videos and games hold it off.", &mut c.idle_minutes, 1.0..=60.0, " min");
-    }
+    let start_help = match platform {
+        Platform::Linux => START_HELP.to_string(),
+        Platform::Windows => format!("{START_HELP} Saved into Windows' own screensaver settings."),
+    };
+    slider(ui, "Start after", &start_help, &mut c.idle_minutes, 1.0..=60.0, " min");
     slider(ui, "Blank after", "After this many minutes the screensaver goes black, so the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
     #[cfg(target_os = "linux")]
     if platform == Platform::Linux && crate::screen_off::taken_over() {
@@ -405,14 +650,13 @@ fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Stri
             help(ui, "ASCII Glow keeps your desktop's screen-off time in step with this. Removing ASCII Glow puts your old time back.");
         }
     }
+    ui.checkbox(&mut c.lock_on_close, "Lock when the screensaver closes");
     match platform {
-        Platform::Linux => {
-            ui.checkbox(&mut c.lock_on_close, "Lock when the screensaver closes");
-            help(ui, "Closing the screensaver then shows the lock screen and asks for your password.");
-        }
+        Platform::Linux => help(ui, "Closing the screensaver then shows the lock screen and asks for your password."),
         Platform::Windows => {
+            help(ui, "Closing the screensaver then shows the Windows sign-in screen.");
             actions.open_windows_settings = ui.button("Open Windows screensaver settings").clicked();
-            help(ui, "The wait time and lock are set in Windows' own screensaver settings.");
+            help(ui, "Windows' own screensaver settings, if you need them.");
         }
     }
     ui.checkbox(&mut c.blank_other_outputs, "Black out monitors without the screensaver");
@@ -565,12 +809,155 @@ mod tests {
         }
     }
 
+    /// Draw `f` three times in a styled context with popup `open` opened in
+    /// the first frame; return the texts of the last frame. Any glyph no font
+    /// has panics (it would be drawn as an empty box).
+    fn draw_ui(open: Option<egui::Id>, mut f: impl FnMut(&mut Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        apply_style(&ctx);
+        ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Panic);
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 3000.0))),
+            ..Default::default()
+        };
+        // Opened inside a frame, as a click would; the next frame shows it laid out.
+        ctx.run_ui(input.clone(), |ui| {
+            if let Some(id) = open {
+                egui::Popup::open_id(ui.ctx(), id);
+            }
+            f(ui)
+        })
+        .textures_delta
+        .clear();
+        ctx.run_ui(input.clone(), |ui| f(ui)).textures_delta.clear();
+        let mut out = ctx.run_ui(input, |ui| f(ui));
+        out.textures_delta.clear();
+        let mut texts = Vec::new();
+        for s in out.shapes {
+            collect(&s.shape, &mut texts);
+        }
+        texts
+    }
+
+    fn look_texts(c: &mut Config, open: bool) -> Vec<String> {
+        let info = PageInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None };
+        draw_ui(open.then(colour_popup_id), |ui| {
+            page(ui, Tab::Look, c, &Ok(vec![]), Platform::Linux, &info);
+        })
+    }
+
     #[test]
-    fn look_has_colour_choices() {
+    fn look_has_one_colour_picker() {
         let mut c = Config::default();
-        let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Look);
-        for want in ["Colour", "Clip colours", "Green terminal", "Amber CRT", "Plain white", "Pick colour"] {
-            assert!(texts.iter().any(|t| t == want), "missing {want}: {texts:?}");
+        let texts = look_texts(&mut c, false);
+        let count = |s: &str| texts.iter().filter(|t| *t == s).count();
+        assert_eq!(count("Colour"), 1, "{texts:?}");
+        // The button shows the current style; the other choices wait in the popup.
+        assert_eq!(count("Clip colours"), 1, "{texts:?}");
+        for gone in ["Green terminal", "Amber CRT", "Plain white", "Pick colour", "Presets"] {
+            assert_eq!(count(gone), 0, "{gone} in {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t == "Draw every letter in the clip's own colours, or in one colour like an old terminal."));
+        c.colour_style = "custom".into();
+        let texts = look_texts(&mut c, false);
+        assert!(texts.iter().any(|t| t == "Your own colour"), "{texts:?}");
+    }
+
+    #[test]
+    fn colour_popup_has_presets_and_own_colour() {
+        let mut c = Config { custom_colour: [27, 34, 224], ..Default::default() };
+        let texts = look_texts(&mut c, true);
+        let has = |s: &str| texts.iter().any(|t| t == s);
+        for want in ["Presets", "Clip colours", "Green terminal", "Amber CRT", "Plain white"] {
+            assert!(has(want), "missing {want:?} in {texts:?}");
+        }
+        // The values row, drawn left to right: R 27 | G 34 | B 224 | #1B22E0
+        let row = ["R ", "27", "|", "G ", "34", "|", "B ", "224", "|", "#1B22E0"];
+        assert!(texts.windows(row.len()).any(|w| w == row), "{texts:?}");
+        // Once as the last preset row and once as the heading over the picker.
+        assert_eq!(texts.iter().filter(|t| *t == "Your own colour").count(), 2, "{texts:?}");
+        assert_eq!(texts.iter().filter(|t| *t == "|").count(), 3, "{texts:?}");
+        // Opening it changes nothing.
+        assert_eq!((c.colour_style.as_str(), c.custom_colour), ("clip", [27, 34, 224]));
+    }
+
+    #[test]
+    fn opening_the_picker_never_changes_the_colour() {
+        // A colour that does not survive the trip through hue/saturation/value
+        // exactly must not be rewritten (that would also select "custom").
+        let mut changed = Vec::new();
+        for r in (0..=255u16).step_by(51) {
+            for g in [0u8, 1, 128, 255] {
+                let mut c = Config { custom_colour: [r as u8, g, 255 - r as u8], ..Default::default() };
+                let was = c.custom_colour;
+                look_texts(&mut c, true);
+                if c.custom_colour != was || c.colour_style != "clip" {
+                    changed.push((was, c.custom_colour));
+                }
+            }
+        }
+        assert!(changed.is_empty(), "{changed:?}");
+    }
+
+    #[test]
+    fn colour_names() {
+        assert_eq!(COLOUR_STYLES.map(|(_, name)| name), ["Clip colours", "Green terminal", "Amber CRT", "Plain white", "Your own colour"]);
+        assert_eq!(COLOUR_STYLES.map(|(id, _)| id), ["clip", "green", "amber", "white", "custom"]);
+        assert_eq!(colour_name("amber"), "Amber CRT");
+        assert_eq!(colour_name("nonsense"), "Clip colours");
+    }
+
+    #[test]
+    fn changing_own_colour_selects_it() {
+        // The rule compares the colour before and after the widgets, never a
+        // widget's changed flag (egui's colour button missed it: style stayed "clip").
+        assert_eq!(style_after_own_colour("clip", [1, 2, 3], [1, 2, 3]), "clip");
+        assert_eq!(style_after_own_colour("green", [1, 2, 3], [1, 2, 4]), "custom");
+        assert_eq!(style_after_own_colour("custom", [1, 2, 3], [9, 2, 3]), "custom");
+    }
+
+    #[test]
+    fn hex_round_trip() {
+        assert_eq!(hex_of([27, 34, 224]), "#1B22E0");
+        assert_eq!(parse_hex("#1B22E0"), Some([27, 34, 224]));
+        assert_eq!(parse_hex(" 1b22e0 "), Some([27, 34, 224]));
+        assert_eq!(parse_hex("#1B22E"), None);
+        assert_eq!(parse_hex("#GGGGGG"), None);
+    }
+
+    fn show_texts(current: usize, open: bool) -> Vec<String> {
+        let ok = [true; crate::example::EXAMPLES.len()];
+        draw_ui(open.then(show_popup_id), |ui| {
+            show_picker(ui, current, &ok);
+        })
+    }
+
+    #[test]
+    fn preview_show_is_one_dropdown() {
+        let n = crate::example::EXAMPLES.len();
+        let closed = show_texts(0, false);
+        assert!(closed.iter().any(|t| t == "Show"), "{closed:?}");
+        assert!(closed.iter().any(|t| t == "Flower"), "{closed:?}");
+        for gone in ["Jellyfish", "Ink", "Plasma", "Fire", "Falling code", "Example clips"] {
+            assert!(!closed.iter().any(|t| t == gone), "{gone} in {closed:?}");
+        }
+        assert!(show_texts(n + 2, false).iter().any(|t| t == "Falling code"));
+        let open = show_texts(0, true);
+        let pos = |s: &str| open.iter().position(|t| t == s).unwrap_or_else(|| panic!("missing {s} in {open:?}"));
+        // Grouped: clips under their heading, then scenes under theirs.
+        assert!(pos("Example clips") < pos("Jellyfish") && pos("Jellyfish") < pos("Ink"));
+        assert!(pos("Ink") < pos("Built-in scenes") && pos("Built-in scenes") < pos("Plasma"));
+        assert!(pos("Plasma") < pos("Fire") && pos("Fire") < pos("Falling code"));
+    }
+
+    #[test]
+    fn screensaver_tab_has_no_missing_glyphs() {
+        let mut c = Config::default();
+        let info = PageInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None };
+        for platform in [Platform::Linux, Platform::Windows] {
+            draw_ui(None, |ui| {
+                page(ui, Tab::Screensaver, &mut c, &Ok(vec![]), platform, &info);
+            });
         }
     }
 
@@ -630,13 +1017,18 @@ mod tests {
     }
 
     #[test]
-    fn windows_section_hides_start_and_lock() {
+    fn windows_section_has_start_and_lock() {
         let mut c = Config::default();
         let (texts, _) = draw_on(&mut c, &Ok(vec![monitor("Display1", "Display1")]), Tab::Screensaver, Platform::Windows);
-        let has = |s: &str| texts.iter().any(|t| t.contains(s));
-        assert!(!has("Start after"), "{texts:?}");
-        assert!(!has("Lock when the screensaver closes"));
+        let has = |s: &str| texts.iter().any(|t| t == s);
+        assert!(has("Start after"), "{texts:?}");
+        assert!(has("Minutes without mouse or keyboard input before the screensaver starts. Playing videos and games hold it off. Saved into Windows' own screensaver settings."), "{texts:?}");
+        assert!(has("Lock when the screensaver closes"), "{texts:?}");
+        assert!(has("Closing the screensaver then shows the Windows sign-in screen."), "{texts:?}");
         assert!(has("Blank after") && has("Test screensaver"));
+        // The Linux texts are not shown on Windows.
+        assert!(!has("Minutes without mouse or keyboard input before the screensaver starts. Playing videos and games hold it off."));
+        assert!(!has("Closing the screensaver then shows the lock screen and asks for your password."));
     }
 
     #[test]
@@ -644,7 +1036,8 @@ mod tests {
         let mut c = Config::default();
         let (texts, _) = draw_on(&mut c, &Ok(vec![]), Tab::Screensaver, Platform::Windows);
         assert!(texts.iter().any(|t| t == "Open Windows screensaver settings"), "{texts:?}");
-        assert!(texts.iter().any(|t| t == "The wait time and lock are set in Windows' own screensaver settings."));
+        assert!(texts.iter().any(|t| t == "Windows' own screensaver settings, if you need them."), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "The wait time and lock are set in Windows' own screensaver settings."));
     }
 
     #[test]

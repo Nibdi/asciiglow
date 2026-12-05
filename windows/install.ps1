@@ -229,5 +229,5 @@ Write-Host "  - $ffmpegNote"
 Write-Host ''
 Write-Host "Your pictures and videos go in $MediaDir (until then it plays the built-in example clips)"
 Write-Host "Settings are saved in $ConfigFile"
-Write-Host 'Change the wait time or lock later in Windows screensaver settings (button in ASCII Glow Settings).'
+Write-Host 'Change the wait time or lock later in ASCII Glow Settings, Screensaver page.'
 Write-Host 'Run uninstall.cmd to undo all of this.'

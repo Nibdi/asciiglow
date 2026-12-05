@@ -13,6 +13,9 @@ examples         The built-in example clips.
 asciiglow.log    The log, a plain text file. Settings > Advanced > Open log.
 ";
 
+/// Example clips earlier versions wrote at the top as H.264 .mp4 files.
+const OLD_TOP_FILES: [&str; 4] = ["flower.mp4", "ink.mp4", "jellyfish.mp4", "example.mp4"];
+
 /// Bring the folder to the current layout: make `prepared-videos` and
 /// `examples`, remove the loose `*.vg` files and example clips that earlier
 /// versions left at the top (they are made again where they belong), and write
@@ -23,7 +26,7 @@ pub fn tidy(cache: &Path) -> io::Result<()> {
     for e in std::fs::read_dir(cache)?.flatten() {
         let path = e.path();
         let old_vg = path.extension().is_some_and(|x| x == "vg");
-        let old_example = crate::example::EXAMPLES.iter().any(|ex| e.file_name() == ex.file);
+        let old_example = crate::example::EXAMPLES.iter().any(|ex| e.file_name() == ex.file) || OLD_TOP_FILES.iter().any(|f| e.file_name() == *f);
         if (old_vg || old_example) && path.is_file() {
             let _ = std::fs::remove_file(&path);
         }
@@ -61,6 +64,25 @@ mod tests {
         assert!(d.path().join("asciiglow.log").exists());
         assert!(d.path().join("x.pid").exists());
         assert_eq!(fs::read_to_string(d.path().join("README.txt")).unwrap(), README);
+    }
+
+    #[test]
+    fn tidy_removes_old_mp4_examples_at_top_only() {
+        let d = tempfile::tempdir().unwrap();
+        let old = ["flower.mp4", "ink.mp4", "jellyfish.mp4", "example.mp4"];
+        for f in old.iter().chain(&["mine.mp4", "flower.mp4.bak"]) {
+            fs::write(d.path().join(f), "x").unwrap();
+        }
+        // A folder by that name, and a nested copy, are not touched.
+        fs::create_dir_all(d.path().join("sub")).unwrap();
+        fs::write(d.path().join("sub/ink.mp4"), "x").unwrap();
+        tidy(d.path()).unwrap();
+        for f in old {
+            assert!(!d.path().join(f).exists(), "{f} still there");
+        }
+        assert!(d.path().join("mine.mp4").exists());
+        assert!(d.path().join("flower.mp4.bak").exists());
+        assert!(d.path().join("sub/ink.mp4").exists());
     }
 
     #[test]
