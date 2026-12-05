@@ -1,0 +1,23 @@
+# Mirrors the .deb maintainer scripts (packaging/linux/postinst and prerm).
+# Every function always exits 0.
+
+post_install() {
+    echo "ASCII Glow is installed. Log out and back in to start it (or run: asciiglow --daemon &)."
+    echo "If you installed ASCII Glow with install.sh before, run its uninstall.sh first so the package version is used."
+    # pacman hooks refresh the desktop database and icon cache.
+    return 0
+}
+
+post_upgrade() {
+    return 0
+}
+
+# pre_remove, not post_remove: the hook script and /usr/bin/asciiglow must
+# still exist (it stops the watcher and calls asciiglow --restore-screen-off).
+# pacman runs pre_remove only for a real removal, never for an upgrade.
+pre_remove() {
+    if [ -x /usr/lib/asciiglow/remove-hook.sh ]; then
+        /usr/lib/asciiglow/remove-hook.sh remove || true
+    fi
+    return 0
+}
