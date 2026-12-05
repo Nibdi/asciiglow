@@ -558,7 +558,7 @@ mod tests {
             return;
         };
         let (w, h) = (256u32, 128u32);
-        let atlas = Atlas::build(FONT, 12, 20);
+        let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.0);
         let inst = [Instance { pos: [100.0, 50.0], color: [1.0, 1.0, 1.0, 1.0], glyph: b'@' as u32, _pad: [0; 3] }];
         let at = |d: &Vec<u8>| d[((60 * w + 122) * 4) as usize];
@@ -569,12 +569,29 @@ mod tests {
     }
 
     #[test]
+    fn renders_braille_offscreen() {
+        let Some((device, queue)) = headless() else {
+            eprintln!("no GPU adapter, skipping");
+            return;
+        };
+        let (w, h) = (64u32, 64u32);
+        let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
+        let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.0);
+        let ink = |glyph: u32, r: &mut Renderer| {
+            let inst = [Instance { pos: [20.0, 20.0], color: [1.0, 1.0, 1.0, 1.0], glyph, _pad: [0; 3] }];
+            draw(&device, &queue, r, w, h, &inst).chunks(4).flat_map(|p| p[..3].to_vec()).max().unwrap()
+        };
+        assert!(ink(0x28FF, &mut r) > 200, "full braille pattern drew nothing");
+        assert!(ink(0x2800, &mut r) < 10, "blank braille pattern drew ink");
+    }
+
+    #[test]
     fn bloom_strength_keeps_targets() {
         let Some((device, queue)) = headless() else {
             eprintln!("no GPU adapter, skipping");
             return;
         };
-        let atlas = Atlas::build(FONT, 12, 20);
+        let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, 256, 128, &atlas, 0.0);
         let before = r.targets.scene.clone();
         r.set_bloom_strength(&device, &queue, 1.5);
@@ -600,7 +617,7 @@ mod tests {
             view_formats: &[],
         });
         let view = tex.create_view(&Default::default());
-        let atlas = Atlas::build(FONT, 12, 20);
+        let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, fmt, w, h, &atlas, 0.8);
         let inst = [Instance { pos: [100.0, 50.0], color: [1.0, 1.0, 1.0, 1.0], glyph: b'@' as u32, _pad: [0; 3] }];
         r.render(&device, &queue, &view, &inst, [0.0, 0.0]);

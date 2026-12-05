@@ -4,7 +4,7 @@ use crate::anim::Instance;
 use crate::config::Config;
 use crate::debounce::Debounce;
 use crate::grid::GridParams;
-use crate::render::atlas::Atlas;
+use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
 use crate::show::Show;
 use std::sync::Arc;
@@ -89,7 +89,7 @@ impl App {
         }
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&device, &config);
-        let atlas = Atlas::build(FONT, self.cfg.cell_width, self.cfg.cell_height);
+        let atlas = Atlas::build(FONT, BRAILLE_FONT, self.cfg.cell_width, self.cfg.cell_height);
         let renderer = Renderer::new(
             &device,
             &queue,

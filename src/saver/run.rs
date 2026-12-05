@@ -7,7 +7,7 @@ use crate::dismiss::Dismiss;
 use crate::anim::Instance;
 use crate::config::{self, Config};
 use crate::daemon::watch::NORMAL_CLOSE;
-use crate::render::atlas::Atlas;
+use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
 use crate::show::Show;
 use crate::wl::{desktop_mode, monitor_id, Mode};
@@ -354,7 +354,7 @@ impl Saver {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&gpu.device, &config);
         let cfg = &self.cfg;
-        let atlas = Atlas::build(FONT, cfg.cell_width, cfg.cell_height);
+        let atlas = Atlas::build(FONT, BRAILLE_FONT, cfg.cell_width, cfg.cell_height);
         let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, &atlas, cfg.bloom_strength);
         let show = self.screens[idx].animate.then(|| Show::new(cfg, w, h, false));
         self.screens[idx].target = Some(Target { surface, config, renderer, show, drawn_black: false });

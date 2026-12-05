@@ -15,6 +15,10 @@ VP9 (WebM) without audio for this project, a format every Linux ffmpeg plays.
 
 DejaVu Sans Mono, see DejaVu-LICENSE next to this file (in the repository: assets/DejaVu-LICENSE).
 
+## assets/DejaVuSans-Braille.ttf
+
+The braille dots (U+2800 to U+28FF only), subset from DejaVu Sans, same licence: see DejaVu-LICENSE.
+
 ## assets/readme/demo.gif
 
 The README demo, rendered by ASCII Glow from these clips (all from Pexels,

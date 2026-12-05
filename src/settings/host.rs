@@ -9,7 +9,7 @@ use crate::anim::{Content, Director, Instance};
 use crate::cache::VideoGrids;
 use crate::config::{self, Config};
 use crate::grid::GridParams;
-use crate::render::atlas::Atlas;
+use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -248,7 +248,7 @@ impl Host {
                 let cell = (built.cell_width, built.cell_height);
                 let cfg = preview_config(cell, &self.effective());
                 let params = GridParams::from_config(&built, size.0, size.1);
-                let atlas = Atlas::build(FONT, cell.0, cell.1);
+                let atlas = Atlas::build(FONT, BRAILLE_FONT, cell.0, cell.1);
                 let renderer = Renderer::new(
                     &gfx.device,
                     &gfx.queue,

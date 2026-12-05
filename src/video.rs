@@ -374,6 +374,7 @@ pub(crate) mod tests {
             fade_width: 0.12,
             zoom: Zoom::Off,
             zoom_edge: 0.25,
+            braille: false,
         }
     }
 

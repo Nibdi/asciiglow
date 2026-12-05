@@ -26,7 +26,8 @@ pub fn classify(old: &Config, new: &Config) -> Change {
         || old.fade_width != new.fade_width
         || old.zoom_fill != new.zoom_fill
         || old.zoom_edge != new.zoom_edge
-        || old.video_fps != new.video_fps;
+        || old.video_fps != new.video_fps
+        || old.braille != new.braille;
     let restart = old.transition != new.transition
         || old.fade_secs != new.fade_secs
         || old.assemble_secs != new.assemble_secs
@@ -83,6 +84,11 @@ mod tests {
     #[test]
     fn threshold_is_reprepare() {
         assert_eq!(classify(&Config::default(), &with(|c| c.threshold = 0.2)), Change::Reprepare);
+    }
+
+    #[test]
+    fn braille_change_reprepares() {
+        assert_eq!(classify(&Config::default(), &with(|c| c.braille = true)), Change::Reprepare);
     }
 
     #[test]

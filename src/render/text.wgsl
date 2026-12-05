@@ -34,11 +34,14 @@ fn vs_main(
     let px = ipos + g.b.xy + corner * g.a.zw;
     let ndc = vec2(px.x / g.a.x * 2.0 - 1.0, 1.0 - px.y / g.a.y * 2.0);
 
-    var glyph = iglyph;
-    if (glyph < 32u || glyph > 126u) {
-        glyph = 63u;
+    // Atlas slots as Atlas::slot: ASCII 32..=126 at 0..95, braille
+    // U+2800..=U+28FF at 95..351, anything else at '?'.
+    var i = 63u - 32u;
+    if (iglyph >= 32u && iglyph <= 126u) {
+        i = iglyph - 32u;
+    } else if (iglyph >= 0x2800u && iglyph <= 0x28FFu) {
+        i = 95u + iglyph - 0x2800u;
     }
-    let i = glyph - 32u;
     let cols = u32(g.c.x);
     let cell = vec2(f32(i % cols), f32(i / cols));
 

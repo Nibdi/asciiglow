@@ -196,20 +196,24 @@ fn look(ui: &mut Ui, c: &mut Config) {
         }
     });
     help(ui, "Draw every letter in the clip's own colours, or in one colour like an old terminal.");
-    ui.label("Characters (thin to dense)");
-    ui.add(egui::TextEdit::singleline(&mut c.ramp).desired_width(f32::INFINITY));
-    ui.horizontal(|ui| {
-        if ui.button("Short (10)").clicked() {
-            c.ramp = DEFAULT_RAMP.to_string();
-        }
-        if ui.button("Medium (16)").clicked() {
-            c.ramp = RAMP_MEDIUM.to_string();
-        }
-        if ui.button("Long (70)").clicked() {
-            c.ramp = RAMP_LONG.to_string();
-        }
+    ui.add_enabled_ui(!c.braille, |ui| {
+        ui.label("Characters (thin to dense)");
+        ui.add(egui::TextEdit::singleline(&mut c.ramp).desired_width(f32::INFINITY));
+        ui.horizontal(|ui| {
+            if ui.button("Short (10)").clicked() {
+                c.ramp = DEFAULT_RAMP.to_string();
+            }
+            if ui.button("Medium (16)").clicked() {
+                c.ramp = RAMP_MEDIUM.to_string();
+            }
+            if ui.button("Long (70)").clicked() {
+                c.ramp = RAMP_LONG.to_string();
+            }
+        });
+        help(ui, "The letters used, from darkest to brightest. Dark spots get the first ones, bright spots the last. A longer list gives smoother shading but busier-looking letters.");
     });
-    help(ui, "The letters used, from darkest to brightest. Dark spots get the first ones, bright spots the last. A longer list gives smoother shading but busier-looking letters.");
+    ui.checkbox(&mut c.braille, "Braille dots");
+    help(ui, "Draws each letter box as 8 small dots instead of a letter. Sharper outlines, less of a text look.");
     slider(ui, "Brightness threshold", "Parts darker than this stay empty. Raise it to hide a dim background.", &mut c.threshold, 0.0..=0.5, "");
     slider(ui, "Glow", "How much light spreads around bright letters. 0 gives crisp letters with no glow.", &mut c.bloom_strength, 0.0..=2.0, "");
     whole(ui, "Cell width", "Width of each letter's box in pixels. Smaller boxes fit more, smaller letters on the screen.", &mut c.cell_width, 6..=32, " px");
@@ -541,6 +545,13 @@ mod tests {
         for want in ["Colour", "Clip colours", "Green terminal", "Amber CRT", "Plain white", "Pick colour"] {
             assert!(texts.iter().any(|t| t == want), "missing {want}: {texts:?}");
         }
+    }
+
+    #[test]
+    fn look_has_braille_checkbox() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Look);
+        assert!(texts.iter().any(|t| t == "Braille dots"), "{texts:?}");
     }
 
     #[test]

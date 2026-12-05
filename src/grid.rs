@@ -7,8 +7,8 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cell {
-    /// ASCII code of the ramp character.
-    pub glyph: u8,
+    /// ASCII code of the ramp character, or a braille pattern U+2800..=U+28FF.
+    pub glyph: u16,
     pub rgb: [u8; 3],
 }
 
@@ -60,6 +60,8 @@ pub struct GridParams {
     pub zoom: Zoom,
     /// Auto zoom when this share of a side edge is covered by content.
     pub zoom_edge: f32,
+    /// Draw each cell as a 2x4 braille dot pattern instead of a ramp letter.
+    pub braille: bool,
 }
 
 fn even_at_least_2(v: u32) -> u32 {
@@ -90,6 +92,7 @@ impl GridParams {
                 _ => Zoom::Auto,
             },
             zoom_edge: cfg.zoom_edge.clamp(0.0, 1.0),
+            braille: cfg.braille,
         }
     }
 }
@@ -124,8 +127,43 @@ fn edge_factor(x: f32, y: f32, margin: f32, fade_width: f32) -> f32 {
     smoothstep(0.0, 1.0, (d - margin) / fade_width.max(1e-6))
 }
 
+/// Ordered-dither levels (out of 8) for the 2x4 braille sub-blocks, [dy][dx].
+const BRAILLE_DITHER: [[u8; 2]; 4] = [[0, 4], [6, 2], [1, 5], [7, 3]];
+/// Braille dot bit for sub-block [dy][dx].
+const BRAILLE_BITS: [[u16; 2]; 4] = [[0x01, 0x08], [0x02, 0x10], [0x04, 0x20], [0x40, 0x80]];
+
+/// Dot bits for the cell spanning x0..x1, y0..y1: each of its 2x4 sub-blocks
+/// lights its dot when its luminance (times the edge factor `f`) is above the
+/// threshold and its ordered-dither level.
+fn braille_bits(frame: &RgbImage, x0: u32, x1: u32, y0: u32, y1: u32, t: f32, f: f32) -> u16 {
+    let mut bits = 0;
+    for (dy, row) in BRAILLE_DITHER.iter().enumerate() {
+        let dy = dy as u32;
+        let sy0 = (y0 + dy * (y1 - y0) / 4).min(y1 - 1);
+        let sy1 = (y0 + (dy + 1) * (y1 - y0) / 4).max(sy0 + 1).min(y1);
+        for (dx, level) in row.iter().enumerate() {
+            let sx0 = (x0 + dx as u32 * (x1 - x0) / 2).min(x1 - 1);
+            let sx1 = (x0 + (dx as u32 + 1) * (x1 - x0) / 2).max(sx0 + 1).min(x1);
+            let mut sum = 0.0;
+            for y in sy0..sy1 {
+                for x in sx0..sx1 {
+                    let px = frame.get_pixel(x, y).0;
+                    sum += 0.2126 * px[0] as f32 + 0.7152 * px[1] as f32 + 0.0722 * px[2] as f32;
+                }
+            }
+            let lum = sum / ((sy1 - sy0) * (sx1 - sx0)) as f32 / 255.0 * f;
+            let dither = t + (1.0 - t) * (*level as f32 + 0.5) / 8.0;
+            if lum > t && lum > dither {
+                bits |= BRAILLE_BITS[dy as usize][dx];
+            }
+        }
+    }
+    bits
+}
+
 /// Convert a box-sized frame into cells. Each cell averages the box pixels it
-/// covers; dark cells are empty, others get a ramp glyph by luminance.
+/// covers; dark cells are empty, others get a ramp glyph by luminance. With
+/// `p.braille` each cell gets a braille dot pattern instead (none lit = empty).
 pub fn to_grid(frame: &RgbImage, p: &GridParams, fade: bool) -> Grid {
     let (fw, fh) = (frame.width(), frame.height());
     let ramp_len = p.ramp.len().max(2);
@@ -163,6 +201,25 @@ pub fn to_grid(frame: &RgbImage, p: &GridParams, fade: bool) -> Grid {
                 let f = edge_factor(cx, cy, p.edge_margin, p.fade_width);
                 rgb = [rgb[0] * f, rgb[1] * f, rgb[2] * f];
             }
+            if p.braille {
+                let f = if fade {
+                    let cx = (c as f32 + 0.5) / p.cols as f32;
+                    let cy = (r as f32 + 0.5) / p.rows as f32;
+                    edge_factor(cx, cy, p.edge_margin, p.fade_width)
+                } else {
+                    1.0
+                };
+                let bits = braille_bits(frame, x0, x1, y0, y1, t, f);
+                cells.push((bits != 0).then(|| Cell {
+                    glyph: 0x2800 + bits,
+                    rgb: [
+                        (rgb[0] * 255.0).round() as u8,
+                        (rgb[1] * 255.0).round() as u8,
+                        (rgb[2] * 255.0).round() as u8,
+                    ],
+                }));
+                continue;
+            }
             let lum = 0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2];
             if lum < t || lum <= 0.0 {
                 cells.push(None);
@@ -171,7 +228,7 @@ pub fn to_grid(frame: &RgbImage, p: &GridParams, fade: bool) -> Grid {
             let idx = 1 + ((lum - t) / (1.0 - t) * (ramp_len - 1) as f32).floor() as usize;
             let idx = idx.min(ramp_len - 1);
             cells.push(Some(Cell {
-                glyph: p.ramp.get(idx).copied().unwrap_or(b'@'),
+                glyph: p.ramp.get(idx).copied().unwrap_or(b'@') as u16,
                 rgb: [
                     (rgb[0] * 255.0).round() as u8,
                     (rgb[1] * 255.0).round() as u8,
@@ -215,6 +272,7 @@ mod tests {
             fade_width: 0.12,
             zoom: Zoom::Off,
             zoom_edge: 0.25,
+            braille: false,
         }
     }
 
@@ -251,6 +309,31 @@ mod tests {
         (w, h)
     }
 
+    fn braille_params() -> GridParams {
+        GridParams { braille: true, ..params() }
+    }
+
+    #[test]
+    fn braille_full_white_is_all_dots() {
+        let g = to_grid(&RgbImage::from_pixel(160, 80, Rgb([255, 255, 255])), &braille_params(), false);
+        assert!(g.cells.iter().all(|c| c.map(|c| c.glyph) == Some(0x28FF)));
+    }
+
+    #[test]
+    fn braille_left_half() {
+        // Cells are 4x4 box pixels: the left two columns of each are white.
+        let frame = RgbImage::from_fn(160, 80, |x, _| if x % 4 < 2 { Rgb([255, 255, 255]) } else { Rgb([0, 0, 0]) });
+        let g = to_grid(&frame, &braille_params(), false);
+        let want = 0x2800 | 0x01 | 0x02 | 0x04 | 0x40;
+        assert!(g.cells.iter().all(|c| c.map(|c| c.glyph) == Some(want)), "{:?}", g.cells[0]);
+    }
+
+    #[test]
+    fn braille_black_is_empty() {
+        let g = to_grid(&RgbImage::new(160, 80), &braille_params(), false);
+        assert!(g.is_empty());
+    }
+
     #[test]
     fn black_image_gives_empty_grid() {
         let (g, _) = convert_image(&RgbImage::new(100, 100), &params());
@@ -261,7 +344,7 @@ mod tests {
     #[test]
     fn white_center_square_maps_to_densest() {
         let g = to_grid(&centre_square([255, 255, 255]), &params(), false);
-        assert_eq!(cell(&g, 20, 10).unwrap().glyph, b'@');
+        assert_eq!(cell(&g, 20, 10).unwrap().glyph, b'@' as u16);
         assert_eq!(cell(&g, 0, 0), None);
     }
 
@@ -275,7 +358,7 @@ mod tests {
     fn mid_grey_maps_mid_ramp() {
         let g = to_grid(&RgbImage::from_pixel(160, 80, Rgb([128, 128, 128])), &params(), false);
         let glyph = cell(&g, 20, 10).unwrap().glyph;
-        assert!([b'=', b'+', b'*'].contains(&glyph), "got {}", glyph as char);
+        assert!(b"=+*".map(u16::from).contains(&glyph), "got {glyph}");
     }
 
     #[test]
@@ -309,7 +392,7 @@ mod tests {
         p.edge_margin = 0.0;
         p.fade_width = 0.0;
         let g = to_grid(&RgbImage::from_pixel(160, 80, Rgb([255, 255, 255])), &p, true);
-        assert_eq!(cell(&g, 0, 0).unwrap().glyph, b'@');
+        assert_eq!(cell(&g, 0, 0).unwrap().glyph, b'@' as u16);
         assert_eq!(g.coverage(), 1.0);
     }
 

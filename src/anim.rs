@@ -49,7 +49,7 @@ struct Particle {
     start: [f32; 2],
     target: [f32; 2],
     vel: [f32; 2],
-    glyph: u8,
+    glyph: u16,
     color: [f32; 3],
     alpha: f32,
     delay: f32,
@@ -89,7 +89,7 @@ pub struct Director {
     /// Last occupied content of each cell, so fading-out cells keep their look.
     cell_last: Vec<Option<crate::grid::Cell>>,
     /// Letter currently shown per video cell (0 = none yet) and when it last changed.
-    cell_glyph: Vec<u8>,
+    cell_glyph: Vec<u16>,
     cell_changed: Vec<f32>,
     /// This cell's current hold time, redrawn within the jitter range on each change.
     cell_hold: Vec<f32>,
@@ -375,7 +375,7 @@ impl Director {
 
     /// Append this frame's glyph instances to `out`.
     pub fn instances(&self, out: &mut Vec<Instance>) {
-        let inst = |pos: [f32; 2], c: [f32; 3], a: f32, glyph: u8| Instance {
+        let inst = |pos: [f32; 2], c: [f32; 3], a: f32, glyph: u16| Instance {
             pos,
             color: [c[0], c[1], c[2], a],
             glyph: glyph as u32,
@@ -433,7 +433,7 @@ mod tests {
         let frames = (0..30)
             .map(|i| {
                 let mut g = grid_with(&[(1, 1)]);
-                g.cells[11] = Some(Cell { glyph: if i % 2 == 0 { b'@' } else { b'#' }, rgb: [255, 128, 0] });
+                g.cells[11] = Some(Cell { glyph: if i % 2 == 0 { b'@' as u16 } else { b'#' as u16 }, rgb: [255, 128, 0] });
                 g
             })
             .collect();
@@ -466,7 +466,7 @@ mod tests {
             .map(|i| Grid {
                 cols: 10,
                 rows: 5,
-                cells: vec![Some(Cell { glyph: if i % 2 == 0 { b'@' } else { b'#' }, rgb: [255, 255, 255] }); 50],
+                cells: vec![Some(Cell { glyph: if i % 2 == 0 { b'@' as u16 } else { b'#' as u16 }, rgb: [255, 255, 255] }); 50],
             })
             .collect();
         let mut d = Director::new(CW, CH, 10, 5, t, 7);
@@ -573,7 +573,7 @@ mod tests {
     fn grid_with(cells: &[(u32, u32)]) -> Grid {
         let mut g = Grid { cols: 10, rows: 5, cells: vec![None; 50] };
         for &(c, r) in cells {
-            g.cells[(r * 10 + c) as usize] = Some(Cell { glyph: b'@', rgb: [255, 128, 0] });
+            g.cells[(r * 10 + c) as usize] = Some(Cell { glyph: b'@' as u16, rgb: [255, 128, 0] });
         }
         g
     }

@@ -18,7 +18,7 @@ pub struct VideoGrids {
     pub zoomed: bool,
 }
 
-pub const CACHE_VERSION: u32 = 3;
+pub const CACHE_VERSION: u32 = 4;
 
 pub fn cache_key(path: &Path, size: u64, mtime_secs: i64, p_hash: u64) -> String {
     let mut h = DefaultHasher::new();
@@ -40,6 +40,7 @@ pub fn params_hash(p: &GridParams, max_video_secs: f32, video_fps: u32) -> u64 {
     video_fps.hash(&mut h);
     p.zoom.hash(&mut h);
     p.zoom_edge.to_bits().hash(&mut h);
+    p.braille.hash(&mut h);
     h.finish()
 }
 
@@ -121,8 +122,8 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     fn sample() -> VideoGrids {
-        let a = Grid { cols: 2, rows: 1, cells: vec![Some(Cell { glyph: b'@', rgb: [1, 2, 3] }), None] };
-        let b = Grid { cols: 2, rows: 1, cells: vec![None, Some(Cell { glyph: b'.', rgb: [9, 9, 9] })] };
+        let a = Grid { cols: 2, rows: 1, cells: vec![Some(Cell { glyph: b'@' as u16, rgb: [1, 2, 3] }), None] };
+        let b = Grid { cols: 2, rows: 1, cells: vec![None, Some(Cell { glyph: b'.' as u16, rgb: [9, 9, 9] })] };
         VideoGrids { fps: 30, frames: vec![a, b], too_big: false, zoomed: false }
     }
 
@@ -140,6 +141,13 @@ mod tests {
         assert_eq!(base, cache_key(p, 100, 5, 7));
         assert_ne!(base, cache_key(p, 100, 6, 7));
         assert_ne!(base, cache_key(p, 100, 5, 8));
+    }
+
+    #[test]
+    fn braille_changes_params_hash() {
+        let p = GridParams::from_config(&crate::config::Config::default(), 1920, 1080);
+        let b = GridParams { braille: true, ..p.clone() };
+        assert_ne!(params_hash(&p, 60.0, 30), params_hash(&b, 60.0, 30));
     }
 
     #[test]

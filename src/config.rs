@@ -51,6 +51,8 @@ pub struct Config {
     pub colour_style: String,
     /// The colour used when `colour_style` is "custom".
     pub custom_colour: [u8; 3],
+    /// Draw each cell as braille dots instead of a ramp letter.
+    pub braille: bool,
 }
 
 impl Config {
@@ -121,6 +123,7 @@ impl Default for Config {
             blank_other_outputs: true,
             colour_style: "clip".to_string(),
             custom_colour: [127, 216, 255],
+            braille: false,
         }
     }
 }
@@ -309,6 +312,7 @@ mod tests {
         let c: Config = toml::from_str("idle_minutes = 5.0\n").unwrap();
         assert_eq!(c.colour_style, "clip");
         assert_eq!(c.custom_colour, [127, 216, 255]);
+        assert!(!c.braille);
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("config.toml");
         fs::write(&p, "colour_style = \"rainbow\"\n").unwrap();

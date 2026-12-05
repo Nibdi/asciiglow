@@ -8,7 +8,7 @@ use crate::anim::Instance;
 use crate::config::{self, Config};
 use crate::debounce::Debounce;
 use crate::dismiss::Dismiss;
-use crate::render::atlas::Atlas;
+use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
 use crate::show::Show;
 use std::sync::Arc;
@@ -196,7 +196,7 @@ impl Saver {
         if ready {
             surface.configure(&gpu.device, &config);
         }
-        let atlas = Atlas::build(FONT, self.cfg.cell_width, self.cfg.cell_height);
+        let atlas = Atlas::build(FONT, BRAILLE_FONT, self.cfg.cell_width, self.cfg.cell_height);
         let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, &atlas, self.cfg.bloom_strength);
         let show = animate.then(|| Show::new(&self.cfg, w, h, false));
         let resize_wait = Debounce::new(Duration::from_millis(300));
