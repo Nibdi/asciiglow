@@ -17,6 +17,6 @@ pkgbase = asciiglow-bin
 	options = !debug
 	options = !strip
 	source = https://github.com/Nibdi/asciiglow/releases/download/v0.5.0/asciiglow_0.5.0-1_amd64.deb
-	sha256sums = 3b9cecb8245d390d02250a374d2146f51c002ad1024942f15bfb20d6e243f728
+	sha256sums = 364fb769b996e4ae5bd46bf230819726de1a88d732028f7c7a052ba48bca8d29
 
 pkgname = asciiglow-bin

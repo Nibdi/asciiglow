@@ -7,14 +7,12 @@ Repackages the release `.deb` for Arch. Files here:
 - `.SRCINFO`: written by hand in the `makepkg --printsrcinfo` format. Regenerate
   it with `makepkg --printsrcinfo > .SRCINFO` on an Arch machine before pushing.
 
-## Checksum warning
+## Checksum
 
-The `sha256sums` in the PKGBUILD is the checksum of the LOCAL
-`target/debian/asciiglow_0.5.0-1_amd64.deb`, because the v0.5.0 release did not
-exist yet. CI builds a different `.deb` (different bytes), so the checksum will
-NOT match the release asset. Before publishing, run `updpkgsums` in this folder
-(it downloads the real release asset and rewrites `sha256sums`), then
-regenerate `.SRCINFO`.
+The `sha256sums` in the PKGBUILD is the checksum of the `.deb` asset of the
+GitHub release v0.5.0. For a new release, run `updpkgsums` in this folder (it
+downloads the release asset and rewrites `sha256sums`), then regenerate
+`.SRCINFO`.
 
 ## namcap
 
