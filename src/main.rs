@@ -122,6 +122,9 @@ fn linux_flags() -> bool {
                     );
                 }
             }
+            Ok((b, o @ screen_off::Outcome::ScreensaverOff { .. })) => {
+                println!("{} uninstall.sh turns it back on.", screen_off::describe_for(b, &o))
+            }
             Ok((b, o)) => println!("{}", screen_off::describe_for(b, &o)),
             Err(e) => {
                 eprintln!("could not change screen-off: {e}");

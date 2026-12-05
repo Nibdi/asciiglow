@@ -2,7 +2,7 @@
 //! monitor), D-Bus inhibitors, and the saver child process.
 
 use super::gnome::{GnomeSample, IdleEdge, InhibitMix};
-use super::watch::{Action, Event, Watch, NORMAL_CLOSE};
+use super::watch::{Action, Event, Watch, EXIT_NO_GPU, NORMAL_CLOSE};
 use crate::config::{self, Config};
 use crate::wl::Mode;
 use std::path::PathBuf;
@@ -63,15 +63,14 @@ pub fn run() -> i32 {
 /// Once per user: take over the desktop's screen-off time and tell them. A
 /// package cannot do this at install time, so the watcher does it on first run.
 fn first_run_screen_off(cfg: &Config) {
-    use crate::screen_off::{self as so, Outcome};
+    use crate::screen_off as so;
     match so::setup_once(&so::setup_marker(), || so::install(cfg.screen_off_ms())) {
         None => {}
         Some(Ok((b, o))) => {
             eprintln!("daemon: {}", so::describe_for(b, &o));
-            if let Outcome::Changed { to_ms, .. } = o {
+            if let Some(text) = so::first_run_notice(b, &o) {
                 // At login the notification service may not be up yet, so try for
                 // a while in the background; the watcher must not wait for it.
-                let text = so::notify_text_for(b, to_ms);
                 std::thread::spawn(move || {
                     let sent = send_with_retry(
                         || crate::notify::send("ASCII Glow", &text),
@@ -135,6 +134,18 @@ impl Reload {
     }
 }
 
+/// The watch event for a saver that exited with `status`. Ending from our own
+/// SIGTERM is a normal close too (a saver stopped before its handler was set
+/// up dies of the signal).
+fn saver_end(status: std::process::ExitStatus, sent_term: bool) -> Event {
+    if status.code() == Some(EXIT_NO_GPU) {
+        return Event::SaverNoGpu;
+    }
+    let normal = status.code() == Some(NORMAL_CLOSE)
+        || (sent_term && std::os::unix::process::ExitStatusExt::signal(&status) == Some(SIGTERM));
+    Event::SaverExited { normal }
+}
+
 /// What both desktops share: the decisions and the saver child process.
 struct Core {
     watch: Watch,
@@ -149,14 +160,13 @@ impl Core {
         let now = Instant::now();
         if let Some(c) = self.child.as_mut() {
             if let Ok(Some(status)) = c.try_wait() {
-                // Ending from our own SIGTERM is a normal close too (a saver
-                // stopped before its handler was set up dies of the signal).
-                let normal = status.code() == Some(NORMAL_CLOSE)
-                    || (self.sent_term && std::os::unix::process::ExitStatusExt::signal(&status) == Some(SIGTERM));
-                if !normal {
-                    eprintln!("daemon: saver ended abnormally ({status})");
+                let ev = saver_end(status, self.sent_term);
+                match ev {
+                    Event::SaverNoGpu => eprintln!("daemon: the screensaver could not start (no usable GPU)"),
+                    Event::SaverExited { normal: false } => eprintln!("daemon: saver ended abnormally ({status})"),
+                    _ => {}
                 }
-                events.push(Event::SaverExited { normal });
+                events.push(ev);
                 self.child = None;
                 self.sent_term = false;
             }
@@ -413,6 +423,22 @@ impl Dispatch<ExtIdleNotificationV1, ()> for State {
 mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn saver_exit_codes_map_to_events() {
+        let code = |c: i32| std::process::ExitStatus::from_raw(c << 8);
+        let signal = std::process::ExitStatus::from_raw;
+        assert_eq!(saver_end(code(NORMAL_CLOSE), false), Event::SaverExited { normal: true });
+        assert_eq!(saver_end(code(EXIT_NO_GPU), false), Event::SaverNoGpu);
+        assert_eq!(saver_end(code(EXIT_NO_GPU), true), Event::SaverNoGpu);
+        assert_eq!(saver_end(code(1), false), Event::SaverExited { normal: false });
+        assert_eq!(saver_end(signal(SIGTERM), true), Event::SaverExited { normal: true });
+        assert_eq!(saver_end(signal(SIGTERM), false), Event::SaverExited { normal: false });
+        assert_eq!(saver_end(signal(9), false), Event::SaverExited { normal: false });
+        assert_ne!(EXIT_NO_GPU, NORMAL_CLOSE);
+        assert_ne!(EXIT_NO_GPU, 1, "1 is every other saver failure");
+    }
 
     #[test]
     fn retry_stops_at_first_success() {

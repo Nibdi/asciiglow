@@ -107,7 +107,8 @@ Then log out and back in (or run `asciiglow --daemon &`) to start the idle
 watcher. On COSMIC and GNOME, the first time the watcher runs it sets the
 desktop's screen-off time to match "Blank after" (so screen-off does not cut
 the screensaver short); on Omarchy it turns off Omarchy's own screensaver and
-moves Omarchy's lock instead (see the table below). It does this once, leaves "never" alone, and shows a
+moves Omarchy's lock instead (see the table below). It does this once (on
+COSMIC and GNOME a screen-off of "never" is left alone) and shows a
 desktop notification saying so; the settings window shows a note too. On
 Hyprland, niri and Sway you still add `asciiglow --daemon` to your compositor
 config (see the notes under [Supported desktops](#supported-desktops)).
@@ -154,7 +155,7 @@ Omarchy: its lock time and screensaver) back to what it was before install. Sett
 | COSMIC | tested, daily use |
 | GNOME 46 (Ubuntu 24.04) and GNOME 51 (Fedora 45) | tested (VM): GNOME mode, two monitors, idle start, held off by video and apps, closes on key press and mouse movement, lock, screen-off kept in step, settings window |
 | KDE Plasma 6.8 | tested (VM): idle start, saver covers the screen, closes on input, locks on the logind lock request the saver sends |
-| Omarchy (Hyprland) | Omarchy's own shell runs its own idle screensaver and lock, which would cover ASCII Glow. ASCII Glow turns Omarchy's screensaver off (its `screensaver-off` toggle) and raises `idle.lock` in `~/.config/omarchy/shell.json` to start delay plus run time, keeps it in step when you change the times, and puts both back on uninstall. Not yet tested on a real Omarchy |
+| Omarchy (Hyprland) | Omarchy's own shell runs its own idle screensaver and lock, which would cover ASCII Glow. ASCII Glow turns Omarchy's screensaver off (its `screensaver-off` toggle) and raises `idle.lock` in `~/.config/omarchy/shell.json` to start delay plus run time, keeps it in step when you change the times, and puts both back on uninstall. Tested on Omarchy 4.6.0. |
 | Hyprland 0.57 | tested (VM): idle start, saver covers the screen, closes on input |
 | niri 26.04 | tested (VM): idle start, saver covers the screen, closes on input |
 | Sway 1.9 | tested (nested session): support check, idle start, saver covers the screen |
@@ -183,7 +184,7 @@ GNOME has no overlay layer for screensavers, so on GNOME ASCII Glow runs in
 - If Ubuntu shows a gear menu at login, pick "Ubuntu" (Wayland), not
   "Ubuntu on Xorg".
 
-Notes for desktops other than COSMIC, GNOME and Omarchy:
+Notes for desktops other than COSMIC and GNOME:
 
 - **Screen-off and auto-lock:** only COSMIC's and GNOME's screen-off time (and Omarchy's lock) is changed
   automatically. Elsewhere, set your desktop's screen-off (and auto-lock, if
@@ -193,11 +194,12 @@ Notes for desktops other than COSMIC, GNOME and Omarchy:
   Add the watcher to your config instead (with the package, drop the
   `~/.local/bin/` part: it is on your PATH):
   - Sway: `exec ~/.local/bin/asciiglow --daemon`
-  - Hyprland: `exec-once = ~/.local/bin/asciiglow --daemon`
+  - Hyprland (also Omarchy, if the watcher does not start after login):
+    `exec-once = ~/.local/bin/asciiglow --daemon`
   - niri: `spawn-at-startup "sh" "-c" "~/.local/bin/asciiglow --daemon"`
-- **Lock on close** runs `loginctl lock-session`. On Sway, Hyprland and niri
-  this only locks if your idle tool (swayidle, hypridle) has a lock command
-  for that event, e.g. `swayidle lock 'swaylock -f'`.
+- **Lock on close** runs `loginctl lock-session`. On Sway, Hyprland, Omarchy
+  and niri this only locks if your idle tool (swayidle, hypridle) has a lock
+  command for that event, e.g. `swayidle lock 'swaylock -f'`.
 
 ### Commands
 

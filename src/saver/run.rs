@@ -6,7 +6,7 @@
 use crate::dismiss::Dismiss;
 use crate::anim::Instance;
 use crate::config::{self, Config};
-use crate::daemon::watch::NORMAL_CLOSE;
+use crate::daemon::watch::{EXIT_NO_GPU, NORMAL_CLOSE};
 use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
 use crate::show::{Show, Showing};
@@ -114,6 +114,8 @@ struct Saver {
     last_frame: Instant,
     instances: Vec<Instance>,
     first_frame_logged: bool,
+    /// Set when the saver cannot go on (no GPU); the loop exits with this code.
+    fatal: Option<i32>,
 }
 
 /// Run the screensaver; returns the process exit code.
@@ -206,6 +208,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         last_frame: now,
         instances: Vec::new(),
         first_frame_logged: false,
+        fatal: None,
     };
 
     let mut event_loop: EventLoop<Saver> = match EventLoop::try_new() {
@@ -226,6 +229,9 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         let now = Instant::now();
         if term.load(std::sync::atomic::Ordering::Relaxed) {
             saver.exit_at.get_or_insert(now);
+        }
+        if let Some(code) = saver.fatal {
+            break code;
         }
         if saver.exit_at.is_some_and(|t| now >= t) {
             break NORMAL_CLOSE;
@@ -294,6 +300,9 @@ impl Saver {
 
     /// (Re)build a screen's GPU target for a configured size in logical pixels.
     fn configure_screen(&mut self, idx: usize, w: u32, h: u32) {
+        if self.fatal.is_some() {
+            return;
+        }
         let scale = self.outputs.info(&self.screens[idx].output).map(|i| i.scale_factor.max(1)).unwrap_or(1) as u32;
         let (pw, ph) = (w.max(1) * scale, h.max(1) * scale);
         if let Some(t) = self.screens[idx].target.as_mut() {
@@ -310,14 +319,14 @@ impl Saver {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 ..Default::default()
             }));
-            let Ok(adapter) = adapter else {
-                eprintln!("saver: no GPU adapter");
-                return;
+            let adapter = match adapter {
+                Ok(a) => a,
+                Err(e) => return self.no_gpu(&instance, &format!("no GPU adapter ({e})")),
             };
-            let Ok((device, queue)) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
-            else {
-                eprintln!("saver: no GPU device");
-                return;
+            let device = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()));
+            let (device, queue) = match device {
+                Ok(d) => d,
+                Err(e) => return self.no_gpu(&instance, &format!("no GPU device ({e})")),
             };
             self.gpu = Some(Gpu { instance, adapter, device, queue });
             self.build_target(idx, surface, pw, ph);
@@ -329,6 +338,21 @@ impl Saver {
             let Some(surface) = self.make_surface(&instance, idx) else { return };
             self.build_target(idx, surface, pw, ph);
         }
+    }
+
+    /// Without a GPU nothing can be drawn: log what wgpu sees and exit with
+    /// `EXIT_NO_GPU` instead of staying up invisible.
+    fn no_gpu(&mut self, instance: &wgpu::Instance, what: &str) {
+        let seen: Vec<String> = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+            .iter()
+            .map(|a| {
+                let i = a.get_info();
+                format!("{} ({:?})", i.name, i.backend)
+            })
+            .collect();
+        let seen = if seen.is_empty() { "none".to_string() } else { seen.join(", ") };
+        eprintln!("saver: {what}; adapters wgpu can see: {seen}");
+        self.fatal = Some(EXIT_NO_GPU);
     }
 
     fn make_surface(&self, instance: &wgpu::Instance, idx: usize) -> Option<wgpu::Surface<'static>> {

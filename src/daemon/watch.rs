@@ -4,6 +4,8 @@ use std::time::{Duration, Instant};
 
 /// Exit code of a saver that closed normally on input.
 pub const NORMAL_CLOSE: i32 = 0;
+/// Exit code of a saver that found no usable GPU (adapter or device) and gave up.
+pub const EXIT_NO_GPU: i32 = 3;
 /// How long a saver may keep running after the compositor reports activity.
 const KILL_AFTER: Duration = Duration::from_secs(2);
 
@@ -13,6 +15,9 @@ pub enum Event {
     Active,
     InhibitChanged(bool),
     SaverExited { normal: bool },
+    /// The saver exited with `EXIT_NO_GPU`: not a crash, so no lock, and no
+    /// new try until the next idle period.
+    SaverNoGpu,
     Tick,
 }
 
@@ -34,11 +39,13 @@ pub struct Watch {
     running: bool,
     /// When the compositor reported activity while the saver was running.
     active_since: Option<Instant>,
+    /// The saver found no GPU during this idle period.
+    no_gpu: bool,
 }
 
 impl Watch {
     pub fn new(lock_on_close: bool, stop_on_active: bool) -> Watch {
-        Watch { lock_on_close, stop_on_active, idle: false, inhibited: false, running: false, active_since: None }
+        Watch { lock_on_close, stop_on_active, idle: false, inhibited: false, running: false, active_since: None, no_gpu: false }
     }
 
     pub fn set_lock(&mut self, on: bool) {
@@ -46,7 +53,7 @@ impl Watch {
     }
 
     fn try_start(&mut self) -> Vec<Action> {
-        if self.idle && !self.inhibited && !self.running {
+        if self.idle && !self.inhibited && !self.running && !self.no_gpu {
             self.running = true;
             vec![Action::StartSaver]
         } else {
@@ -62,6 +69,7 @@ impl Watch {
             }
             Event::Active => {
                 self.idle = false;
+                self.no_gpu = false;
                 if !self.running {
                     return vec![];
                 }
@@ -80,6 +88,12 @@ impl Watch {
                 self.running = false;
                 self.active_since = None;
                 if !normal && self.lock_on_close { vec![Action::Lock] } else { vec![] }
+            }
+            Event::SaverNoGpu => {
+                self.running = false;
+                self.active_since = None;
+                self.no_gpu = true;
+                vec![]
             }
             Event::Tick => match self.active_since {
                 Some(t) if self.running && now - t >= KILL_AFTER => {
@@ -233,6 +247,22 @@ mod tests {
         w.handle(t, Event::Idle);
         w.handle(at(t, 100), Event::Active);
         assert_eq!(w.handle(at(t, 300), Event::SaverExited { normal: false }), vec![Action::Lock]);
+    }
+
+    #[test]
+    fn no_gpu_does_not_lock_or_restart_until_next_idle() {
+        let t = Instant::now();
+        let mut w = Watch::new(true, false);
+        assert_eq!(w.handle(t, Event::Idle), vec![Action::StartSaver]);
+        assert!(w.handle(at(t, 200), Event::SaverNoGpu).is_empty(), "no lock");
+        // Still idle: an inhibitor coming and going must not start it again.
+        w.handle(at(t, 300), Event::InhibitChanged(true));
+        assert!(w.handle(at(t, 400), Event::InhibitChanged(false)).is_empty());
+        assert!(w.handle(at(t, 500), Event::Idle).is_empty());
+        assert!(w.handle(at(t, 5000), Event::Tick).is_empty());
+        // The user comes back (nothing to stop or lock), then the next idle period tries again.
+        assert!(w.handle(at(t, 9000), Event::Active).is_empty());
+        assert_eq!(w.handle(at(t, 99_000), Event::Idle), vec![Action::StartSaver]);
     }
 
     #[test]

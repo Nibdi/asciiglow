@@ -10,6 +10,12 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     Changed { from_ms: u64, to_ms: u64 },
+    /// Omarchy take-over: its lock (this long) was already enough, but we turned
+    /// its own screensaver off.
+    ScreensaverOff { lock_ms: u64 },
+    /// Omarchy restore that also turned its own screensaver back on; `lock` is
+    /// the (from, to) lock change, if the lock moved.
+    ScreensaverOn { lock: Option<(u64, u64)> },
     Unchanged(String),
 }
 
@@ -121,6 +127,7 @@ pub fn describe(o: &Outcome) -> String {
             minutes(*to_ms)
         ),
         Outcome::Unchanged(why) => why.clone(),
+        _ => describe_omarchy(o),
     }
 }
 
@@ -340,6 +347,7 @@ pub fn describe_gnome(o: &Outcome) -> String {
             format!("GNOME screen-off changed from {} to {}.", minutes(*from_ms), minutes(*to_ms))
         }
         Outcome::Unchanged(why) => why.clone(),
+        _ => describe_omarchy(o),
     }
 }
 
@@ -481,10 +489,7 @@ fn omarchy_take_over_with(shell: &Path, toggle: &Path, orig: &Path, ms: u64) -> 
     }
     Ok(match raise {
         Raise::Raised { from_secs } => Outcome::Changed { from_ms: from_secs * 1000, to_ms: to * 1000 },
-        Raise::Enough(have) if toggled => Outcome::Unchanged(format!(
-            "Omarchy's lock is already {}, which is enough; turned off Omarchy's own screensaver.",
-            minutes(have * 1000)
-        )),
+        Raise::Enough(have) if toggled => Outcome::ScreensaverOff { lock_ms: have * 1000 },
         _ => Outcome::Unchanged("Omarchy is already set up for ASCII Glow.".into()),
     })
 }
@@ -513,14 +518,21 @@ fn omarchy_restore_with(shell: &Path, toggle: &Path, orig: &Path) -> io::Result<
         }
         omarchy_write(shell, &root)?;
         let to_secs = saved["idle"].as_object().and_then(lock_secs);
-        if let Some(to_secs) = to_secs.filter(|_| saved["had_idle"].as_bool().unwrap_or(false)) {
+        if let Some(to_secs) = to_secs.filter(|&to| to != from_secs && saved["had_idle"].as_bool().unwrap_or(false)) {
             outcome = Outcome::Changed { from_ms: from_secs * 1000, to_ms: to_secs * 1000 };
         }
     }
     if !saved["toggle_existed"].as_bool().unwrap_or(true) {
         match std::fs::remove_file(toggle) {
+            Ok(()) => {
+                let lock = match outcome {
+                    Outcome::Changed { from_ms, to_ms } => Some((from_ms, to_ms)),
+                    _ => None,
+                };
+                outcome = Outcome::ScreensaverOn { lock };
+            }
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+            Err(_) => {}
         }
     }
     std::fs::remove_file(orig)?;
@@ -565,9 +577,27 @@ pub fn describe_omarchy(o: &Outcome) -> String {
         Outcome::Changed { from_ms, to_ms } => {
             format!("Omarchy lock changed from {} to {}.", minutes(*from_ms), minutes(*to_ms))
         }
+        Outcome::ScreensaverOff { lock_ms } => format!(
+            "Omarchy's lock is already {}, which is enough; turned off Omarchy's own screensaver.",
+            minutes(*lock_ms)
+        ),
+        Outcome::ScreensaverOn { lock: Some((from_ms, to_ms)) } => format!(
+            "Omarchy lock set back from {} to {}. {OMARCHY_SCREENSAVER_ON}",
+            minutes(*from_ms),
+            minutes(*to_ms)
+        ),
+        Outcome::ScreensaverOn { lock: None } => {
+            format!("Omarchy idle settings put back as they were. {OMARCHY_SCREENSAVER_ON}")
+        }
         Outcome::Unchanged(why) => why.clone(),
     }
 }
+
+const OMARCHY_SCREENSAVER_ON: &str = "Omarchy's own screensaver is on again.";
+
+/// The notification after first run turned off Omarchy's screensaver but left its lock.
+pub const OMARCHY_SCREENSAVER_OFF_NOTE: &str =
+    "ASCII Glow turned off Omarchy's own screensaver so it does not cover ASCII Glow. Uninstalling ASCII Glow turns it back on.";
 
 /// The `--check` line on Omarchy: what install will change.
 pub fn omarchy_check_note(ms: u64) -> String {
@@ -589,6 +619,15 @@ pub fn notify_text_for(b: Backend, to_ms: u64) -> String {
         )
     } else {
         notify_text(to_ms)
+    }
+}
+
+/// What to tell the user after the first-run take-over, if anything.
+pub fn first_run_notice(b: Backend, o: &Outcome) -> Option<String> {
+    match o {
+        Outcome::Changed { to_ms, .. } => Some(notify_text_for(b, *to_ms)),
+        Outcome::ScreensaverOff { .. } => Some(OMARCHY_SCREENSAVER_OFF_NOTE.to_string()),
+        _ => None,
     }
 }
 
@@ -1042,9 +1081,26 @@ mod tests {
     fn omarchy_keeps_larger_lock() {
         let (_d, shell, toggle, orig) = osetup(r#"{"idle":{"screensaver":150,"lock":7200}}"#);
         let out = omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
-        assert!(matches!(out, Outcome::Unchanged(_)), "{out:?}");
+        assert_eq!(out, Outcome::ScreensaverOff { lock_ms: 7_200_000 });
         assert_eq!(json_of(&shell)["idle"]["lock"], json!(7200));
         assert!(toggle.exists(), "its own screensaver is still turned off");
+        // The user is told, even though the lock did not change.
+        assert_eq!(
+            first_run_notice(Backend::Omarchy, &out).as_deref(),
+            Some("ASCII Glow turned off Omarchy's own screensaver so it does not cover ASCII Glow. Uninstalling ASCII Glow turns it back on.")
+        );
+        // A second run (toggle now ours already) changes nothing and tells nothing.
+        let again = omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        assert!(matches!(again, Outcome::Unchanged(_)), "{again:?}");
+        assert_eq!(first_run_notice(Backend::Omarchy, &again), None);
+    }
+
+    #[test]
+    fn first_run_notice_per_outcome() {
+        let changed = Outcome::Changed { from_ms: 300_000, to_ms: 2_100_000 };
+        assert_eq!(first_run_notice(Backend::Omarchy, &changed), Some(notify_text_for(Backend::Omarchy, 2_100_000)));
+        assert_eq!(first_run_notice(Backend::Cosmic, &changed), Some(notify_text(2_100_000)));
+        assert_eq!(first_run_notice(Backend::Cosmic, &Outcome::Unchanged("x".into())), None);
     }
 
     #[test]
@@ -1088,9 +1144,26 @@ mod tests {
         let (_d, shell, toggle, orig) = osetup(OMARCHY_SHELL);
         omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
         let out = omarchy_restore_with(&shell, &toggle, &orig).unwrap();
-        assert_eq!(out, Outcome::Changed { from_ms: 2_100_000, to_ms: 300_000 });
+        assert_eq!(out, Outcome::ScreensaverOn { lock: Some((2_100_000, 300_000)) });
+        assert_eq!(
+            describe_omarchy(&out),
+            "Omarchy lock set back from 35 min to 5 min. Omarchy's own screensaver is on again."
+        );
         assert!(!toggle.exists());
         assert!(!orig.exists());
+    }
+
+    #[test]
+    fn omarchy_restore_without_lock_change_still_says_screensaver_is_on() {
+        let (_d, shell, toggle, orig) = osetup(r#"{"idle":{"screensaver":150,"lock":7200}}"#);
+        omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
+        let out = omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        assert_eq!(out, Outcome::ScreensaverOn { lock: None });
+        assert_eq!(
+            describe_omarchy(&out),
+            "Omarchy idle settings put back as they were. Omarchy's own screensaver is on again."
+        );
+        assert!(!toggle.exists());
     }
 
     #[test]
@@ -1099,7 +1172,9 @@ mod tests {
         fs::create_dir_all(toggle.parent().unwrap()).unwrap();
         fs::write(&toggle, "").unwrap();
         omarchy_take_over_with(&shell, &toggle, &orig, 35 * 60_000).unwrap();
-        omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        let out = omarchy_restore_with(&shell, &toggle, &orig).unwrap();
+        assert_eq!(out, Outcome::Changed { from_ms: 2_100_000, to_ms: 300_000 });
+        assert!(!describe_omarchy(&out).contains("screensaver"), "{}", describe_omarchy(&out));
         assert!(toggle.exists(), "the user had turned it off before us");
         assert!(!orig.exists());
     }

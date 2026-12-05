@@ -236,7 +236,7 @@ fn motion(ui: &mut Ui, c: &mut Config) {
         slider(ui, "Assemble time", "Swarm only: seconds the letters take to fly in and build the picture.", &mut c.assemble_secs, 0.5..=10.0, " s");
         slider(ui, "Scatter time", "Swarm only: seconds the letters take to drift away.", &mut c.scatter_secs, 0.5..=10.0, " s");
     });
-    slider(ui, "Letter hold", "Videos only: the shortest time a letter stays before it may change. Higher looks calmer, 0 updates every frame.", &mut c.glyph_hold_secs, 0.0..=3.0, " s");
+    slider(ui, "Letter hold", "Videos and scenes only: the shortest time a letter stays before it may change. Higher looks calmer, 0 updates every frame.", &mut c.glyph_hold_secs, 0.0..=3.0, " s");
     percent(ui, "Letter hold variation", "Makes each letter's hold randomly up to this much shorter or longer, so letters don't all change at once.", &mut c.glyph_hold_jitter, 1.0);
     slider(ui, "Drift", "The picture slowly wanders up to this far, so the same pixels aren't lit for hours. Helps against burn-in on OLED screens.", &mut c.drift_px, 0.0..=30.0, " px");
     scenes(ui, c);
@@ -324,7 +324,7 @@ fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
         if ui.button("GitHub page").clicked() {
             actions.open_release = Some(update::GITHUB_URL.to_string());
         }
-        if ui.button("Release notes").clicked() {
+        if ui.button("All releases").clicked() {
             actions.open_release = Some(update::RELEASES_URL.to_string());
         }
     });
@@ -378,7 +378,7 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
                             actions.copy_update_command = ui.button("Copy").clicked();
                         });
                         help(ui, "Run this in your asciiglow folder.");
-                        if ui.button("Release notes").clicked() {
+                        if ui.button("Notes for this version").clicked() {
                             actions.open_release = Some(release.url.clone());
                         }
                     }
@@ -584,6 +584,15 @@ mod tests {
     }
 
     #[test]
+    fn letter_hold_help_mentions_scenes() {
+        let mut c = Config::default();
+        let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Motion);
+        let want = "Videos and scenes only: the shortest time a letter stays before it may change. Higher looks calmer, 0 updates every frame.";
+        assert!(texts.iter().any(|t| t == want), "{texts:?}");
+        assert!(!texts.iter().any(|t| t.starts_with("Videos only")), "{texts:?}");
+    }
+
+    #[test]
     fn look_has_braille_checkbox() {
         let mut c = Config::default();
         let (texts, _) = draw(&mut c, &Ok(Vec::new()), Tab::Look);
@@ -707,7 +716,7 @@ mod tests {
             "A GPU-rendered ASCII art screensaver for Linux and Windows.".to_string(),
             "Check for updates".to_string(),
             "GitHub page".to_string(),
-            "Release notes".to_string(),
+            "All releases".to_string(),
             "MIT licence. Example clips from Pexels, font DejaVu (see Credits).".to_string(),
             "Credits".to_string(),
             "Coming next".to_string(),
@@ -750,7 +759,8 @@ mod tests {
         assert!(has(&linux, "git pull && ./install.sh"), "{linux:?}");
         assert!(has(&linux, "Copy"));
         assert!(has(&linux, "Run this in your asciiglow folder."));
-        assert!(has(&linux, "Release notes"));
+        assert!(has(&linux, "All releases"));
+        assert!(!has(&linux, "Release notes"), "{linux:?}");
         assert!(!has(&linux, "Open download page"));
 
         let windows = about_texts(Platform::Windows, &status);
@@ -791,6 +801,9 @@ mod tests {
         let source = update_texts(LinuxInstall::Source);
         assert!(source.iter().any(|t| t == "git pull && ./install.sh"), "{source:?}");
         assert!(!source.iter().any(|t| t == "Open release page"), "{source:?}");
+        // Only one notes button here; the About tab's own button is "All releases".
+        assert!(source.iter().any(|t| t == "Notes for this version"), "{source:?}");
+        assert!(!source.iter().any(|t| t == "Release notes" || t == "All releases"), "{source:?}");
     }
 
     #[test]
