@@ -22,6 +22,8 @@ LAYOUT="/usr/bin/asciiglow
 /etc/xdg/autostart/asciiglow-daemon.desktop
 /usr/share/icons/hicolor/256x256/apps/asciiglow.png
 /usr/share/doc/asciiglow/README.md
+/usr/share/doc/asciiglow/guide/linux.md
+/usr/share/doc/asciiglow/guide/videos.md
 /usr/share/doc/asciiglow/LICENSE
 /usr/share/doc/asciiglow/CREDITS.md
 /usr/share/doc/asciiglow/DejaVu-LICENSE

@@ -1,7 +1,8 @@
 # Code signing policy
 
-Free code signing provided by [SignPath.io](https://about.signpath.io),
-certificate by [SignPath Foundation](https://signpath.org).
+**Status:** releases are not code-signed yet. This policy describes how
+signing works once a certificate is in place: the release workflow already
+signs the Windows release when signing is set up.
 
 ## What is signed
 
@@ -9,7 +10,7 @@ The Windows release (`asciiglow-windows.zip` on the
 [Releases](https://github.com/Nibdi/asciiglow/releases) page): the screensaver
 `asciiglow.scr` and the scripts `install.ps1` and `uninstall.ps1`. They are
 built from this repository by GitHub Actions on GitHub-hosted runners
-(`.github/workflows/windows-release.yml`) and sent to SignPath from there.
+(`.github/workflows/windows-release.yml`) and sent to the signing service from there.
 Nothing built on a personal machine is signed.
 
 ## Team roles
