@@ -66,6 +66,11 @@ struct Host {
     update: crate::update::UpdateStatus,
     /// Why the browser could not be opened for the release page, if it failed.
     open_error: Option<String>,
+    /// Why clearing or opening the cache or log failed.
+    file_error: Option<String>,
+    /// Bytes in the video cache and the log, and when they were measured.
+    sizes: (u64, u64),
+    sizes_at: Option<Instant>,
     /// A running update check; sends its result once.
     update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
     egui_ctx: egui::Context,
@@ -140,6 +145,9 @@ pub fn run(path: PathBuf) {
         folder_pick: None,
         update: crate::update::UpdateStatus::Idle,
         open_error: None,
+        file_error: None,
+        sizes: (0, 0),
+        sizes_at: None,
         update_rx: None,
         egui_ctx,
         tab: ui::Tab::default(),
@@ -429,7 +437,26 @@ impl Host {
             let monitors = &self.monitors;
             let platform = ui::Platform::current();
             let tab = self.tab;
-            let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &self.update, self.open_error.as_deref())).inner;
+            if tab == ui::Tab::Advanced && self.sizes_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                self.sizes = (crate::files::dir_size(&config::prepared_dir()), crate::files::dir_size(&config::log_file()));
+                self.sizes_at = Some(Instant::now());
+            }
+            let info = ui::AdvancedInfo { update: &self.update, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref() };
+            let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &info)).inner;
+            if actions.clear_cache {
+                self.file_error = crate::files::clear_prepared(&config::prepared_dir()).err().map(|e| format!("Could not clear the cache: {e}"));
+                // The preview converts its clip again, as after any change that needs it.
+                self.request_prepare();
+                self.sizes_at = None;
+            }
+            if actions.open_log {
+                let log = config::log_file();
+                self.file_error = if log.exists() { crate::files::open_file(&log).err() } else { Some("There is no log yet.".into()) };
+            }
+            if actions.clear_log {
+                self.file_error = crate::files::clear_log(&config::log_file()).err().map(|e| format!("Could not clear the log: {e}"));
+                self.sizes_at = None;
+            }
             if actions.browse_folder && self.folder_pick.is_none() {
                 // Own thread: the dialog blocks, and the preview keeps playing.
                 let (tx, rx) = std::sync::mpsc::channel();

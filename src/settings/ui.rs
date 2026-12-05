@@ -2,6 +2,7 @@
 
 use super::outputs::toggle;
 use crate::config::{Config, DEFAULT_RAMP};
+use crate::files;
 use crate::monitor::Monitor;
 use crate::update::{self, LinuxInstall, UpdateStatus};
 use egui::{RichText, Slider, TextStyle, Ui};
@@ -67,6 +68,17 @@ impl Platform {
     }
 }
 
+/// What the Advanced page shows besides the settings themselves.
+pub struct AdvancedInfo<'a> {
+    pub update: &'a UpdateStatus,
+    /// Why the browser could not be opened for the release page.
+    pub open_error: Option<&'a str>,
+    /// Bytes used by the video cache and by the log.
+    pub sizes: (u64, u64),
+    /// Why clearing or opening the cache or log failed.
+    pub file_error: Option<&'a str>,
+}
+
 /// Buttons pressed this frame.
 #[derive(Default)]
 pub struct UiActions {
@@ -77,6 +89,9 @@ pub struct UiActions {
     /// A release page to open in the browser.
     pub open_release: Option<String>,
     pub copy_update_command: bool,
+    pub clear_cache: bool,
+    pub open_log: bool,
+    pub clear_log: bool,
 }
 
 /// What a Linux user runs in their asciiglow folder to update.
@@ -143,7 +158,7 @@ impl Tab {
 }
 
 /// Draw one tab's page. Edits go straight into `c`.
-pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform, update: &UpdateStatus, open_error: Option<&str>) -> UiActions {
+pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor>, String>, platform: Platform, info: &AdvancedInfo) -> UiActions {
     ui.heading(tab.title());
     ui.label(RichText::new(tab.subtitle()).weak());
     ui.add_space(18.0);
@@ -153,7 +168,7 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
         Tab::Motion => motion(ui, c),
         Tab::Framing => framing(ui, c),
         Tab::Screensaver => actions = screensaver(ui, c, monitors, platform),
-        Tab::Advanced => actions = advanced(ui, c, platform, update, open_error),
+        Tab::Advanced => actions = advanced(ui, c, platform, info),
     }
     actions
 }
@@ -214,7 +229,7 @@ fn framing(ui: &mut Ui, c: &mut Config) {
     percent(ui, "Edge fade", "Too-big items: how far the fade at their edges reaches inward. 0 for a hard edge.", &mut c.fade_width, 0.5);
 }
 
-fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, update: &UpdateStatus, open_error: Option<&str>) -> UiActions {
+fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, info: &AdvancedInfo) -> UiActions {
     let mut actions = UiActions::default();
     let mut folder = c.folder.to_string_lossy().to_string();
     ui.horizontal(|ui| {
@@ -232,7 +247,22 @@ fn advanced(ui: &mut Ui, c: &mut Config, platform: Platform, update: &UpdateStat
     let mut mb = c.cache_max_mb as u32;
     whole(ui, "Cache size", "Disk space for prepared videos. The oldest are removed when it's full.", &mut mb, 100..=20000, " MB");
     c.cache_max_mb = mb as u64;
-    update_section(ui, platform, update, open_error, update::linux_install(&std::env::current_exe().unwrap_or_default()), &mut actions);
+    let (cache_bytes, log_bytes) = info.sizes;
+    ui.horizontal(|ui| {
+        ui.label(format!("Video cache: {} of {} MB", files::human(cache_bytes), c.cache_max_mb));
+        actions.clear_cache = ui.button("Clear cache").clicked();
+    });
+    help(ui, "Prepared copies of your videos. Clearing is safe: they are made again when needed.");
+    ui.horizontal(|ui| {
+        ui.label(format!("Log: {}", files::human(log_bytes)));
+        actions.open_log = ui.button("Open log").clicked();
+        actions.clear_log = ui.button("Clear log").clicked();
+    });
+    help(ui, "A text file with what ASCII Glow did, for troubleshooting.");
+    if let Some(e) = info.file_error {
+        help(ui, e);
+    }
+    update_section(ui, platform, info.update, info.open_error, update::linux_install(&std::env::current_exe().unwrap_or_default()), &mut actions);
     actions
 }
 
@@ -371,13 +401,26 @@ mod tests {
         update: &UpdateStatus,
         open_error: Option<&str>,
     ) -> (Vec<String>, ()) {
+        draw_info(c, monitors, tab, platform, update, open_error, None)
+    }
+
+    fn draw_info(
+        c: &mut Config,
+        monitors: &Result<Vec<Monitor>, String>,
+        tab: Tab,
+        platform: Platform,
+        update: &UpdateStatus,
+        open_error: Option<&str>,
+        file_error: Option<&str>,
+    ) -> (Vec<String>, ()) {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0))),
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            page(ui, tab, c, monitors, platform, update, open_error);
+            let info = AdvancedInfo { update, open_error, sizes: (217 * 1024 * 1024, 4096), file_error };
+            page(ui, tab, c, monitors, platform, &info);
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
@@ -410,7 +453,7 @@ mod tests {
         for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced] {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 egui::CentralPanel::default_margins().show(ui, |ui| {
-                    page(ui, tab, &mut c, &mons, Platform::Linux, &UpdateStatus::Idle, None);
+                    page(ui, tab, &mut c, &mons, Platform::Linux, &AdvancedInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None });
                 });
             });
             out.textures_delta.clear();
@@ -501,6 +544,23 @@ mod tests {
     fn advanced_texts_err(platform: Platform, status: &UpdateStatus, open_error: Option<&str>) -> Vec<String> {
         let mut c = Config::default();
         draw_update(&mut c, &Ok(vec![]), Tab::Advanced, platform, status, open_error).0
+    }
+
+    #[test]
+    fn advanced_shows_cache_and_log() {
+        let texts = advanced_texts(Platform::Linux, &UpdateStatus::Idle);
+        for want in ["Video cache: 217 MB of 2048 MB", "Clear cache", "Log: 4 KB", "Open log", "Clear log"] {
+            assert!(texts.iter().any(|t| t == want), "missing {want:?} in {texts:?}");
+        }
+        assert!(texts.iter().any(|t| t.starts_with("Prepared copies of your videos")), "{texts:?}");
+        assert!(texts.iter().any(|t| t.starts_with("A text file with what ASCII Glow did")), "{texts:?}");
+    }
+
+    #[test]
+    fn file_error_is_shown() {
+        let mut c = Config::default();
+        let (texts, _) = draw_info(&mut c, &Ok(vec![]), Tab::Advanced, Platform::Linux, &UpdateStatus::Idle, None, Some("Could not clear the cache: x"));
+        assert!(texts.iter().any(|t| t == "Could not clear the cache: x"), "{texts:?}");
     }
 
     fn release() -> UpdateStatus {
@@ -625,7 +685,7 @@ mod tests {
         assert!(has(Tab::Motion, "Fade length") && !has(Tab::Motion, "Zoom to fill"));
         assert!(has(Tab::Framing, "Edge fade") && !has(Tab::Framing, "Blank after"));
         assert!(has(Tab::Screensaver, "Blank after") && !has(Tab::Screensaver, "Browse..."));
-        assert!(has(Tab::Advanced, "Cache size") && !has(Tab::Advanced, "Glow"));
+        assert!(has(Tab::Advanced, "Cache size") && !has(Tab::Advanced, "Brightness threshold"));
     }
 
     #[test]
