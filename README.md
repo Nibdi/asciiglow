@@ -69,12 +69,14 @@ lock screen.
    is. The installer shows the current values first and lists every change at
    the end.
 4. Put pictures and videos in `%USERPROFILE%\Pictures\Screensaver` (created by
-   the installer; until it has files, the built-in example clips play).
+   the installer; until it has files, the built-in example clips and scenes
+   play, or only the scenes without ffmpeg).
 
 It installs to `%LOCALAPPDATA%\Programs\asciiglow`, sets ASCII Glow as your
 screensaver and adds "ASCII Glow Settings" to the Start menu. Wait time and
-lock can be changed later in Windows' own screensaver settings; the settings
-window has a button that opens that page.
+lock can be changed later in ASCII Glow Settings (Screensaver page), which
+saves them into Windows' own screensaver settings, or in Windows' own dialog;
+the settings window has a button that opens it.
 
 **Uninstall:** run `uninstall.cmd`. It puts back the screensaver, wait time,
 display-off time and lock setting from before install, but leaves any of them
@@ -110,6 +112,21 @@ Download the package for your distribution from
 The `*` stands for the version, so make sure the package you downloaded is the
 only matching file in that folder.
 
+**Arch Linux, Manjaro, EndeavourOS, Omarchy:** the repo has an Arch package
+recipe that repackages the release `.deb`, with ffmpeg as a dependency. Build
+and install it with:
+
+```sh
+git clone https://github.com/Nibdi/asciiglow.git
+cd asciiglow/packaging/aur
+makepkg -si
+```
+
+It is not on the AUR yet. To update, run `git pull` in the clone and
+`makepkg -si` again in `packaging/aur`. You also need the Vulkan driver for
+your graphics card (`vulkan-radeon`, `vulkan-intel` or `nvidia-utils`), which
+most desktops already have.
+
 ffmpeg comes along as a dependency (on Fedora it is `ffmpeg-free`, so the
 openh264 note above still applies). If you installed with `install.sh` before,
 run its `uninstall.sh` first so the package version is used.
@@ -130,7 +147,8 @@ Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
 watcher switches to the new version at your next login. "Check for updates" in
 the settings links to the release page.
 
-**Remove:** `sudo apt remove asciiglow` or `sudo dnf remove asciiglow`. Removal
+**Remove:** `sudo apt remove asciiglow`, `sudo dnf remove asciiglow` or
+`sudo pacman -R asciiglow-bin`. Removal
 stops the watcher and puts the old screen-off time back where it can. If it
 cannot, run `asciiglow --restore-screen-off` before removing, or set the time in
 your desktop's settings. Settings (`~/.config/asciiglow`) and the video cache
@@ -172,7 +190,7 @@ Omarchy: its lock time and screensaver) back to what it was before install. Sett
 | Sway 1.9 | tested (nested session): support check, idle start, saver covers the screen |
 | other wlroots desktops | should work, untested |
 | X11 sessions (Xfce, Cinnamon, MATE, i3, Ubuntu on Xorg) | not supported |
-| Windows 11 | tested: install/uninstall, three monitors with mixed scaling (100% and 300%), idle start, lock; Windows 10 untested |
+| Windows 11 | tested: install/uninstall, three monitors with mixed scaling (100% and 300%), idle start, lock, wait time and lock set from the settings window; Windows 10 untested |
 
 GNOME has no overlay layer for screensavers, so on GNOME ASCII Glow runs in
 **GNOME mode**:
