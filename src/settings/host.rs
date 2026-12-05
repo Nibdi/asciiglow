@@ -311,6 +311,7 @@ impl Host {
         p.director.update(dt);
         self.instances.clear();
         p.director.instances(&mut self.instances);
+        crate::colour::recolour(&cfg, &mut self.instances);
         let t = (now - self.start).as_secs_f32();
         let used_w = (p.params.cols * p.cell.0) as f32;
         let used_h = (p.params.rows * p.cell.1) as f32;

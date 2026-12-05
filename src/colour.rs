@@ -20,9 +20,44 @@ pub fn apply(base: [f32; 3], color: &mut [f32; 4]) {
     }
 }
 
+/// Recolour a director's instances for the configured style (no-op for clip).
+/// Pass only the director's instances, never message text. Shared by the
+/// saver and the settings preview so they cannot drift apart.
+pub fn recolour(cfg: &crate::config::Config, instances: &mut [crate::anim::Instance]) {
+    if let Some(base) = base(&cfg.colour_style, cfg.custom_colour) {
+        for inst in instances {
+            apply(base, &mut inst.color);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::Instance;
+    use crate::config::Config;
+
+    fn inst(color: [f32; 4]) -> Instance {
+        Instance { pos: [0.0, 0.0], color, glyph: 65, _pad: [0; 3] }
+    }
+
+    #[test]
+    fn recolour_follows_style() {
+        let orig = [inst([0.2, 0.9, 0.4, 0.5]), inst([0.1, 0.1, 0.1, 1.0])];
+        let mut clip = orig;
+        recolour(&Config::default(), &mut clip);
+        assert_eq!(clip[0].color, orig[0].color);
+        assert_eq!(clip[1].color, orig[1].color);
+        let mut cfg = Config::default();
+        cfg.colour_style = "green".into();
+        let mut green = orig;
+        recolour(&cfg, &mut green);
+        for (g, o) in green.iter().zip(&orig) {
+            let mut want = o.color;
+            apply(base("green", [0; 3]).unwrap(), &mut want);
+            assert_eq!(g.color, want);
+        }
+    }
 
     #[test]
     fn clip_is_none() {

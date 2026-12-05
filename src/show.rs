@@ -86,11 +86,7 @@ impl Show {
         self.stage.director.update(dt);
         let first = out.len();
         self.stage.director.instances(out);
-        if let Some(base) = colour::base(&cfg.colour_style, cfg.custom_colour) {
-            for inst in &mut out[first..] {
-                colour::apply(base, &mut inst.color);
-            }
-        }
+        colour::recolour(cfg, &mut out[first..]);
         if self.messages {
             self.push_message(cfg, out);
         }
@@ -253,6 +249,43 @@ mod tests {
         let cfg = cfg_for(d.path());
         let mut s = Show::new(&cfg, 640, 400, true);
         assert!(!run(&mut s, &cfg, 3).is_empty());
+    }
+
+    #[test]
+    fn clip_style_leaves_colours_and_green_recolours_director_only() {
+        let d = tempfile::tempdir().unwrap();
+        image::RgbImage::from_pixel(64, 64, image::Rgb([255, 80, 20])).save(d.path().join("w.png")).unwrap();
+        let clip = cfg_for(d.path());
+        let mut green = clip.clone();
+        green.colour_style = "green".into();
+        // Same show, same moment (dt 0): only the style differs between the two frames.
+        let mut show = Show::new(&clip, 640, 400, false);
+        run(&mut show, &clip, 6);
+        // The director reshuffles order and flicker alpha on every update, so
+        // line the frames up by cell position and compare the colour only.
+        let mut frame = |cfg: &Config| {
+            let mut v = Vec::new();
+            show.frame(cfg, 0.0, 1.25, &mut v);
+            v.sort_by(|p, q| p.pos.partial_cmp(&q.pos).unwrap());
+            v
+        };
+        let b = frame(&green);
+        let a = frame(&clip);
+        assert!(!a.is_empty() && a.len() == b.len());
+        let base = colour::base("green", [0; 3]).unwrap();
+        for (x, y) in a.iter().zip(&b) {
+            assert_eq!(x.pos, y.pos);
+            let mut want = x.color;
+            colour::apply(base, &mut want);
+            assert_eq!(y.color[..3], want[..3]);
+        }
+        assert!(a.iter().any(|i| i.color[0] > i.color[1]), "clip keeps the image's own colour");
+        // The waiting message stays grey whatever the style.
+        let empty = tempfile::tempdir().unwrap();
+        let mut cfg = cfg_for(empty.path());
+        cfg.colour_style = "green".into();
+        let msg = run(&mut Show::new(&cfg, 640, 400, true), &cfg, 3);
+        assert!(!msg.is_empty() && msg.iter().all(|i| i.color == [0.55, 0.55, 0.55, 1.0]));
     }
 
     #[test]
