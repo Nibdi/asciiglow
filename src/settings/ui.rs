@@ -640,7 +640,11 @@ fn screensaver(ui: &mut Ui, c: &mut Config, monitors: &Result<Vec<Monitor>, Stri
         Platform::Linux => START_HELP.to_string(),
         Platform::Windows => format!("{START_HELP} Saved into Windows' own screensaver settings."),
     };
-    slider(ui, "Start after", &start_help, &mut c.idle_minutes, 1.0..=60.0, " min");
+    // Clamped only when the user drags or types, so a longer (or shorter) wait
+    // set in Windows' own dialog shows as it is and is not cut on Save.
+    row(ui, "Start after", &start_help, |ui| {
+        ui.add(Slider::new(&mut c.idle_minutes, 1.0..=60.0).suffix(" min").clamping(egui::SliderClamping::Edits));
+    });
     slider(ui, "Blank after", "After this many minutes the screensaver goes black, so the screens can turn off.", &mut c.saver_minutes, 5.0..=120.0, " min");
     #[cfg(target_os = "linux")]
     if platform == Platform::Linux && crate::screen_off::taken_over() {
@@ -1038,6 +1042,14 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Open Windows screensaver settings"), "{texts:?}");
         assert!(texts.iter().any(|t| t == "Windows' own screensaver settings, if you need them."), "{texts:?}");
         assert!(!texts.iter().any(|t| t == "The wait time and lock are set in Windows' own screensaver settings."));
+    }
+
+    #[test]
+    fn start_after_keeps_a_wait_outside_the_slider() {
+        // Two hours set in Windows' own dialog must not be cut to 60 by drawing.
+        let mut c = Config { idle_minutes: 120.0, ..Config::default() };
+        draw_on(&mut c, &Ok(vec![]), Tab::Screensaver, Platform::Windows);
+        assert_eq!(c.idle_minutes, 120.0);
     }
 
     #[test]

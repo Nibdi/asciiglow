@@ -114,17 +114,19 @@ pub struct SaverWrite {
 }
 
 /// Wait time and lock from `reg query "HKCU\Control Panel\Desktop"` output.
-/// A missing value, or a wait of 0 (never), leaves that setting as it is.
+/// A missing wait, or a wait of 0 (never), leaves that setting as it is. A
+/// missing lock is off, as Windows treats it.
 pub fn parse_saver_values(reg_query: &str) -> SaverValues {
     let minutes = parse_reg_value(reg_query, "ScreenSaveTimeOut")
         .and_then(|v| v.parse::<u32>().ok())
         .filter(|&secs| secs > 0)
         .map(|secs| secs as f32 / 60.0);
-    let lock = parse_reg_value(reg_query, "ScreenSaverIsSecure").and_then(|v| match v.as_str() {
-        "1" => Some(true),
-        "0" => Some(false),
-        _ => None,
-    });
+    let lock = match parse_reg_value(reg_query, "ScreenSaverIsSecure").as_deref() {
+        None => Some(false),
+        Some("1") => Some(true),
+        Some("0") => Some(false),
+        Some(_) => None,
+    };
     SaverValues { minutes, lock }
 }
 
@@ -139,13 +141,15 @@ pub fn apply_saver_values(cfg: &mut crate::config::Config, v: SaverValues) {
 }
 
 /// What Save writes, given the registry's current data: only values that
-/// differ, so a value the user set in Windows' own dialog is not claimed as ours.
+/// differ, so a value the user set in Windows' own dialog is not claimed as
+/// ours. A missing lock already means off, so off is not written over it.
 pub fn plan_saver_write(cfg: &crate::config::Config, timeout: Option<&str>, secure: Option<&str>) -> SaverWrite {
-    let secs = ((cfg.idle_minutes * 60.0).round() as u32).max(60).to_string();
+    let secs = ((cfg.idle_minutes * 60.0).round() as u32).max(1).to_string();
     let lock = if cfg.lock_on_close { "1" } else { "0" }.to_string();
+    let secure_now = secure.unwrap_or("0");
     SaverWrite {
         timeout: (timeout != Some(secs.as_str())).then_some(secs),
-        secure: (secure != Some(lock.as_str())).then_some(lock),
+        secure: (secure_now != lock.as_str()).then_some(lock),
     }
 }
 
@@ -182,30 +186,44 @@ pub fn read_saver_values() -> SaverValues {
 }
 
 /// Write the wait time and lock to the registry and tell the running session,
-/// like install.ps1 does. Returns what was written.
+/// like install.ps1 does. Returns what was written, and the error that
+/// stopped it, if any (a value written before the error is still returned).
 #[cfg(windows)]
-fn write_saver_values(cfg: &crate::config::Config) -> Result<SaverWrite, String> {
+fn write_saver_values(cfg: &crate::config::Config) -> (SaverWrite, Option<String>) {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         SystemParametersInfoW, SPIF_SENDCHANGE, SPIF_UPDATEINIFILE, SPI_SETSCREENSAVESECURE, SPI_SETSCREENSAVETIMEOUT,
     };
-    let now = run("reg", &["query", DESKTOP_KEY]).unwrap_or_default();
+    let mut done = SaverWrite::default();
+    // Unknown current values: write nothing rather than overwrite them blind.
+    let now = match run("reg", &["query", DESKTOP_KEY]) {
+        Ok(out) => out,
+        Err(e) => return (done, Some(e)),
+    };
     let timeout = parse_reg_value(&now, "ScreenSaveTimeOut");
     let secure = parse_reg_value(&now, "ScreenSaverIsSecure");
     let w = plan_saver_write(cfg, timeout.as_deref(), secure.as_deref());
-    let mut done = SaverWrite::default();
-    for (name, data, action, slot) in [
-        ("ScreenSaveTimeOut", &w.timeout, SPI_SETSCREENSAVETIMEOUT, &mut done.timeout),
-        ("ScreenSaverIsSecure", &w.secure, SPI_SETSCREENSAVESECURE, &mut done.secure),
-    ] {
+    for (i, (name, data, action)) in [
+        ("ScreenSaveTimeOut", &w.timeout, SPI_SETSCREENSAVETIMEOUT),
+        ("ScreenSaverIsSecure", &w.secure, SPI_SETSCREENSAVESECURE),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let Some(data) = data else { continue };
         let args = reg_add_args(name, data);
-        run("reg", &args.iter().map(String::as_str).collect::<Vec<_>>())?;
-        *slot = Some(data.clone());
+        if let Err(e) = run("reg", &args.iter().map(String::as_str).collect::<Vec<_>>()) {
+            return (done, Some(e));
+        }
+        if i == 0 {
+            done.timeout = Some(data.clone());
+        } else {
+            done.secure = Some(data.clone());
+        }
         let value: u32 = data.parse().unwrap_or(0);
         // SAFETY: plain value actions; no pointer is read or written.
         unsafe { SystemParametersInfoW(action, value, std::ptr::null_mut(), SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) };
     }
-    Ok(done)
+    (done, None)
 }
 
 /// Save on Windows: write the wait time and lock into Windows' screensaver
@@ -216,9 +234,9 @@ pub fn sync_on_save(cfg: &crate::config::Config) -> String {
     let path = crate::config::cache_dir().join("install-state.json");
     let mut state = std::fs::read_to_string(&path).ok().and_then(|t| parse_state(&t));
     let before = state.clone();
-    let saver = write_saver_values(cfg);
-    if let (Some(s), Ok(w)) = (state.as_mut(), &saver) {
-        record_ours(s, w);
+    let (written, saver_err) = write_saver_values(cfg);
+    if let Some(s) = state.as_mut() {
+        record_ours(s, &written);
     }
     let mut note = match state.as_mut() {
         None => "Saved.".to_string(),
@@ -234,7 +252,7 @@ pub fn sync_on_save(cfg: &crate::config::Config) -> String {
             note.push_str(&format!(" {} could not be updated: {e}", path.display()));
         }
     }
-    if let Err(e) = saver {
+    if let Some(e) = saver_err {
         note.push_str(&format!(" Windows' screensaver wait time and lock could not be set: {e}"));
     }
     note
@@ -395,7 +413,7 @@ mod tests {
         let on = DESKTOP.replace("IsSecure    REG_SZ    0", "IsSecure    REG_SZ    1").replace("600", "90");
         assert_eq!(parse_saver_values(&on), SaverValues { minutes: Some(1.5), lock: Some(true) });
         // Missing or unusable values leave the setting as it is.
-        assert_eq!(parse_saver_values("nothing"), SaverValues { minutes: None, lock: None });
+        assert_eq!(parse_saver_values("nothing"), SaverValues { minutes: None, lock: Some(false) });
         let zero = DESKTOP.replace("600", "0");
         assert_eq!(parse_saver_values(&zero).minutes, None);
     }
@@ -418,12 +436,29 @@ mod tests {
         // Same values already there: nothing written, so a value the user set
         // in Windows' own dialog is not claimed as ours.
         assert_eq!(plan_saver_write(&c, Some("420"), Some("1")), SaverWrite::default());
-        // Missing values are written.
+        // A missing wait is written; a missing lock already means off.
         c.lock_on_close = false;
-        assert_eq!(plan_saver_write(&c, None, None), SaverWrite { timeout: Some("420".into()), secure: Some("0".into()) });
-        // Whole minutes of seconds, never below one minute.
-        c.idle_minutes = 0.2;
-        assert_eq!(plan_saver_write(&c, None, Some("0")).timeout.as_deref(), Some("60"));
+        assert_eq!(plan_saver_write(&c, None, None), SaverWrite { timeout: Some("420".into()), secure: None });
+        c.lock_on_close = true;
+        assert_eq!(plan_saver_write(&c, Some("420"), None).secure.as_deref(), Some("1"));
+        // A wait under a minute set in Windows is kept as it is.
+        c.idle_minutes = 0.5;
+        assert_eq!(plan_saver_write(&c, Some("30"), Some("1")), SaverWrite::default());
+    }
+
+    #[test]
+    fn missing_lock_reads_as_off() {
+        let v = parse_saver_values("    ScreenSaveTimeOut    REG_SZ    300\r\n");
+        assert_eq!(v, SaverValues { minutes: Some(5.0), lock: Some(false) });
+    }
+
+    #[test]
+    fn long_windows_wait_survives_a_save() {
+        // Two hours set in Windows' own dialog: Settings shows it, Save leaves it.
+        let mut c = crate::config::Config::default();
+        apply_saver_values(&mut c, parse_saver_values("    ScreenSaveTimeOut    REG_SZ    7200\r\n    ScreenSaverIsSecure    REG_SZ    0\r\n"));
+        assert_eq!(c.idle_minutes, 120.0);
+        assert_eq!(plan_saver_write(&c, Some("7200"), Some("0")), SaverWrite::default());
     }
 
     #[test]
