@@ -10,10 +10,13 @@ use kind::InstallKind;
 
 pub mod assets;
 pub mod download;
+pub mod finish;
 pub mod kind;
-// used by the Windows finish-update mode (Task 6)
-#[allow(dead_code)]
+// The Windows finish-update mode calls it; Linux has no use for it.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub mod swap;
+#[cfg(windows)]
+pub mod windows;
 
 /// Release links must point into this repo before they are opened in a browser.
 const RELEASE_URL_PREFIX: &str = "https://github.com/Nibdi/asciiglow/";
@@ -104,13 +107,15 @@ impl UpdateStatus {
 }
 
 /// How an install ended when it did not fail.
-// The per-platform installers that come next construct these; until then `install` only fails.
-#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InstallOutcome {
     /// The new version was installed and starts by itself; this process should exit.
+    // Windows returns it; the Linux installer comes with the package step.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Relaunching,
     /// The user cancelled (for example the password dialog); nothing changed.
+    // Only the Linux password dialog cancels; nothing builds this yet.
+    #[allow(dead_code)]
     Cancelled,
 }
 
@@ -137,12 +142,18 @@ pub fn progress_status(status: &UpdateStatus, p: UpdateProgress) -> UpdateStatus
     }
 }
 
-/// Installs the downloaded `file` for this kind of copy. Filled in per platform later.
+/// Installs the downloaded `file` for this kind of copy. Linux packages come later.
 ///
 /// `Ok(Relaunching)` may only be returned once the new process is running: the host
 /// exits right after it, so returning early would leave the user with no window at all.
-pub fn install(_kind: InstallKind, _file: &Path, _release: &Release) -> Result<InstallOutcome, String> {
-    Err("not built yet".into())
+#[cfg_attr(not(windows), allow(unused_variables))]
+pub fn install(kind: InstallKind, file: &Path, release: &Release) -> Result<InstallOutcome, String> {
+    match kind {
+        #[cfg(windows)]
+        InstallKind::Windows => windows::install(file, release),
+        InstallKind::Deb | InstallKind::Rpm => Err("not built yet".into()),
+        _ => Err("this copy cannot update itself".into()),
+    }
 }
 
 /// Downloads, checks and installs `release`, telling `report` when the install starts.
@@ -194,6 +205,15 @@ pub fn status_from_auto(result: Result<Release, String>, current: &str, target: 
     match status_from(result, current, target) {
         status @ UpdateStatus::Available(_) => status,
         _ => UpdateStatus::Idle,
+    }
+}
+
+/// The status once the silent check on opening answers. A failed update that Settings
+/// is showing (left by the last start) stays; the check says nothing about it.
+pub fn after_auto_check(current: &UpdateStatus, fresh: UpdateStatus) -> UpdateStatus {
+    match current {
+        UpdateStatus::UpdateFailed(..) => current.clone(),
+        _ => fresh,
     }
 }
 
@@ -369,6 +389,16 @@ mod tests {
         assert_eq!(release.assets.len(), 1);
         assert_eq!(release.assets[0].name, "asciiglow-windows.zip.sha256");
     }
+    #[test]
+    fn a_shown_update_failure_survives_the_silent_check() {
+        let r = release_with("0.3.0", &WINDOWS_ASSETS);
+        let failed = UpdateStatus::UpdateFailed(r.clone(), "x".into());
+        assert_eq!(after_auto_check(&failed, UpdateStatus::Idle), failed);
+        assert_eq!(after_auto_check(&failed, UpdateStatus::Available(r.clone())), failed);
+        assert_eq!(after_auto_check(&UpdateStatus::Idle, UpdateStatus::Available(r.clone())), UpdateStatus::Available(r));
+        assert_eq!(after_auto_check(&UpdateStatus::Idle, UpdateStatus::Idle), UpdateStatus::Idle);
+    }
+
     #[test]
     fn progress_moves_the_status() {
         let r = release_with("0.3.0", &WINDOWS_ASSETS);

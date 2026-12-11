@@ -34,13 +34,29 @@ fn link_or_copy(scr: &Path, exe: &Path) -> io::Result<()> {
 /// Puts the staged binary in place of both names. On failure everything done so far
 /// is undone and the message names the step that failed.
 pub fn swap(dir: &Path) -> Result<(), String> {
-    swap_with(dir, rename_file, link_or_copy)
+    swap_with(dir, pause_after_rename, rename_file, link_or_copy)
 }
 
-/// `swap` with the step that moves `.new` into place and the step that creates
-/// `asciiglow.exe` passed in, so a test can make either fail.
+/// Debug builds only: with ASCIIGLOW_UPDATE_PAUSE_AFTER_RENAME set, wait 20 seconds
+/// once the old files are moved aside, so a test can kill the process in the window
+/// where `asciiglow.scr` is missing. Release builds have no such pause.
+#[cfg(debug_assertions)]
+fn pause_after_rename() {
+    if std::env::var_os("ASCIIGLOW_UPDATE_PAUSE_AFTER_RENAME").is_some() {
+        eprintln!("swap: paused 20 s after the renames (ASCIIGLOW_UPDATE_PAUSE_AFTER_RENAME)");
+        std::thread::sleep(std::time::Duration::from_secs(20));
+    }
+}
+
+#[cfg(not(debug_assertions))]
+fn pause_after_rename() {}
+
+/// `swap` with a hook that runs once the old files are moved aside, the step that
+/// moves `.new` into place and the step that creates `asciiglow.exe` passed in, so a
+/// test can watch the window in the middle or make either step fail.
 fn swap_with(
     dir: &Path,
+    after_renames: impl Fn(),
     place_new: impl Fn(&Path, &Path) -> io::Result<()>,
     make_exe: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), String> {
@@ -66,6 +82,7 @@ fn swap_with(
         let msg = format!("could not move {EXE} aside: {e}");
         return Err(undo(dir, false, false, msg));
     }
+    after_renames();
 
     if let Err(e) = place_new(&p(SCR_NEW), &p(SCR)) {
         let msg = format!("could not put the new {SCR} in place: {e}");
@@ -218,10 +235,40 @@ mod tests {
     }
 
     #[test]
+    fn hook_runs_after_the_old_files_are_aside_and_before_the_new_one_goes_in() {
+        let d = installed();
+        write(d.path(), SCR_NEW, "new");
+        let seen = std::cell::Cell::new(false);
+        swap_with(
+            d.path(),
+            || {
+                seen.set(true);
+                assert!(!exists(d.path(), SCR));
+                assert!(!exists(d.path(), EXE));
+                assert_eq!(read(d.path(), SCR_OLD), "old");
+                assert_eq!(read(d.path(), EXE_OLD), "old");
+                assert_eq!(read(d.path(), SCR_NEW), "new");
+                // A process killed here is put right by the next start.
+                recover(d.path());
+                assert_eq!(read(d.path(), SCR), "old");
+                assert_eq!(read(d.path(), EXE), "old");
+                // Put the window back for the swap to carry on.
+                fs::rename(d.path().join(SCR), d.path().join(SCR_OLD)).unwrap();
+                fs::rename(d.path().join(EXE), d.path().join(EXE_OLD)).unwrap();
+            },
+            rename_file,
+            link_or_copy,
+        )
+        .unwrap();
+        assert!(seen.get());
+        assert_eq!(read(d.path(), SCR), "new");
+    }
+
+    #[test]
     fn swap_failing_at_exe_step_restores_old_install() {
         let d = installed();
         write(d.path(), SCR_NEW, "new");
-        let err = swap_with(d.path(), rename_file, |_, _| Err(io::Error::other("boom"))).unwrap_err();
+        let err = swap_with(d.path(), || {}, rename_file, |_, _| Err(io::Error::other("boom"))).unwrap_err();
         assert!(err.contains("asciiglow.exe"), "{err}");
         assert_eq!(read(d.path(), SCR), "old");
         assert_eq!(read(d.path(), EXE), "old");
@@ -235,7 +282,7 @@ mod tests {
     fn swap_failing_at_placing_new_restores_both_names() {
         let d = installed();
         write(d.path(), SCR_NEW, "new");
-        let err = swap_with(d.path(), |_, _| Err(io::Error::other("boom")), link_or_copy)
+        let err = swap_with(d.path(), || {}, |_, _| Err(io::Error::other("boom")), link_or_copy)
             .unwrap_err();
         assert!(err.contains("new asciiglow.scr"), "{err}");
         assert_eq!(read(d.path(), SCR), "old");

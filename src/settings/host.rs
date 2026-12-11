@@ -203,6 +203,13 @@ pub fn run(path: PathBuf) {
         instances: Vec::new(),
     };
     host.request_prepare();
+    // An update that failed in its own process (Windows) leaves its reason in a file; show it once.
+    if cfg!(windows)
+        && let Some(reason) = crate::update::finish::take_error(&crate::update::finish::error_file())
+    {
+        let here = crate::update::Release { version: crate::update::CURRENT.into(), url: crate::update::RELEASES_URL.into(), assets: Vec::new() };
+        host.update = crate::update::UpdateStatus::UpdateFailed(here, reason);
+    }
     // Silent check on open: its result is shown only as a dot when an update is ready.
     host.update_rx = Some(spawn_check());
     host.update_auto = true;
@@ -639,7 +646,8 @@ impl Host {
                     Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) if self.update.is_busy() => self.update_rx = None,
                     Ok(result) => {
                         self.update = if self.update_auto {
-                            crate::update::status_from_auto(result, crate::update::CURRENT, target)
+                            let fresh = crate::update::status_from_auto(result, crate::update::CURRENT, target);
+                            crate::update::after_auto_check(&self.update, fresh)
                         } else {
                             crate::update::status_from(result, crate::update::CURRENT, target)
                         };
@@ -649,7 +657,7 @@ impl Host {
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         // A silent check that stopped says nothing.
                         self.update = if self.update_auto {
-                            crate::update::UpdateStatus::Idle
+                            crate::update::after_auto_check(&self.update, crate::update::UpdateStatus::Idle)
                         } else {
                             crate::update::UpdateStatus::Failed("the check stopped unexpectedly".into())
                         };

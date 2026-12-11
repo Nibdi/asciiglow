@@ -49,6 +49,12 @@ fn main() {
     #[cfg(windows)]
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        // The new copy of an update (run from the update folder), before anything else.
+        if let Some(pid) = update::finish::parse_finish_args(&args) {
+            std::process::exit(update::windows::finish_update(pid));
+        }
+        // An installed copy first puts right a swap that was interrupted.
+        update::windows::startup_recovery();
         match scr::parse_scr_args(&args) {
             Some(scr::ScrMode::Run) => std::process::exit(windows_saver()),
             Some(scr::ScrMode::Configure) => {
