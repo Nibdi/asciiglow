@@ -17,20 +17,37 @@ pub fn work_dir(version: &str) -> PathBuf {
     }
 }
 
+/// The effective user id out of the text of /proc/self/status: the second number on the
+/// `Uid:` line (real, effective, saved, filesystem).
+#[cfg(unix)]
+fn parse_euid(status: &str) -> Option<u32> {
+    let line = status.lines().find_map(|l| l.strip_prefix("Uid:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The effective user id of this process.
+#[cfg(unix)]
+pub fn effective_uid() -> Result<u32, String> {
+    let status = std::fs::read_to_string("/proc/self/status").map_err(|e| format!("could not read the user id: {e}"))?;
+    parse_euid(&status).ok_or_else(|| "could not read the user id".to_string())
+}
+
 /// Makes `dir` if needed. On Linux the folder is mode 0755 and must be ours: a folder
 /// that someone else made first in the shared temp directory is refused.
 fn make_dir(dir: &Path) -> Result<(), String> {
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
         let mut builder = std::fs::DirBuilder::new();
         builder.recursive(true).mode(0o755);
         builder.create(dir).map_err(|e| format!("could not create {}: {e}", dir.display()))?;
         let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
-        let me = std::fs::metadata("/proc/self").map_err(|e| e.to_string())?.uid();
-        if !meta.is_dir() || meta.uid() != me {
+        if !meta.is_dir() || meta.uid() != effective_uid()? {
             return Err(format!("{} is not a folder of yours", dir.display()));
         }
+        // The umask may have made it 0700 (or the folder is older); the package
+        // manager's own user must be able to read the file inside.
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).map_err(|e| format!("could not set up {}: {e}", dir.display()))?;
         Ok(())
     }
     #[cfg(not(unix))]
@@ -205,6 +222,32 @@ mod tests {
     fn downloads_are_https_only_except_a_local_test_release() {
         assert_eq!(proto_args("https://github.com/Nibdi/asciiglow/releases/download/"), ["--proto", "=https", "--proto-redir", "=https"]);
         assert!(proto_args("http://127.0.0.1:8000/").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn euid_is_read_from_the_status_text() {
+        let status = "Name:\tx\nUmask:\t0022\nUid:\t1000\t1001\t1002\t1003\nGid:\t1\t2\t3\t4\n";
+        assert_eq!(parse_euid(status), Some(1001));
+        assert_eq!(parse_euid("Name:\tx\n"), None);
+        assert_eq!(parse_euid("Uid:\t5\n"), None);
+        // The real thing agrees with who owns a file this process just made.
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(effective_uid().unwrap(), std::fs::metadata(dir.path()).unwrap().uid());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn work_folder_is_made_readable_for_everyone() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("w");
+        // A folder left over with a strict mode is opened up again.
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        make_dir(&dir).unwrap();
+        assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o755);
     }
 
     #[test]
