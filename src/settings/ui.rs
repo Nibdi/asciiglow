@@ -1096,7 +1096,7 @@ mod tests {
     }
 
     fn release() -> UpdateStatus {
-        UpdateStatus::Available(Release { version: "9.9.9".into(), url: "u".into() })
+        UpdateStatus::Available(Release { version: "9.9.9".into(), url: "u".into(), assets: vec![] })
     }
 
     #[test]

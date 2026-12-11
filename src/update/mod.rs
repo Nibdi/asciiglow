@@ -4,7 +4,9 @@
 use std::path::Path;
 use std::process::Command;
 
-const RELEASE_API: &str = "https://api.github.com/repos/Nibdi/asciiglow/releases/latest";
+// The updater tasks that follow use all of this; until then parts are unused.
+#[allow(dead_code)]
+pub mod assets;
 
 /// Release links must point into this repo before they are opened in a browser.
 const RELEASE_URL_PREFIX: &str = "https://github.com/Nibdi/asciiglow/";
@@ -44,6 +46,8 @@ pub struct Release {
     /// Version without a leading "v", e.g. "0.2.1".
     pub version: String,
     pub url: String,
+    /// Files attached to the release; only those under the download prefix are kept.
+    pub assets: Vec<assets::Asset>,
 }
 
 /// Reads the latest-release JSON from GitHub.
@@ -56,6 +60,7 @@ pub fn parse_latest(json: &str) -> Result<Release, String> {
         (Some(tag), Some(url)) if url.starts_with(RELEASE_URL_PREFIX) => Ok(Release {
             version: tag.strip_prefix(['v', 'V']).unwrap_or(tag).to_string(),
             url: url.to_string(),
+            assets: assets::parse_assets(&value),
         }),
         (Some(_), Some(_)) => Err("unexpected answer from GitHub".to_string()),
         _ => Err(value
@@ -113,7 +118,7 @@ pub fn check() -> Result<Release, String> {
             "Accept: application/vnd.github+json",
             "-H",
             "User-Agent: asciiglow",
-            RELEASE_API,
+            &assets::api_url(),
         ])
         .output()
         .map_err(|_| "curl was not found".to_string())?;
@@ -183,7 +188,8 @@ mod tests {
             parse_latest(ok),
             Ok(Release {
                 version: "0.2.1".into(),
-                url: "https://github.com/Nibdi/asciiglow/releases/tag/v0.2.1".into()
+                url: "https://github.com/Nibdi/asciiglow/releases/tag/v0.2.1".into(),
+                assets: vec![]
             })
         );
         assert_eq!(
@@ -207,10 +213,10 @@ mod tests {
 
     #[test]
     fn statuses() {
-        let r = Release { version: "0.3.0".into(), url: "u".into() };
+        let r = Release { version: "0.3.0".into(), url: "u".into(), assets: vec![] };
         assert_eq!(status_from(Ok(r.clone()), "0.2.1"), UpdateStatus::Available(r));
         assert_eq!(
-            status_from(Ok(Release { version: "0.2.0".into(), url: "u".into() }), "0.2.1"),
+            status_from(Ok(Release { version: "0.2.0".into(), url: "u".into(), assets: vec![] }), "0.2.1"),
             UpdateStatus::Latest
         );
         assert_eq!(status_from(Err("x".into()), "0.2.1"), UpdateStatus::Failed("x".into()));
