@@ -35,7 +35,9 @@ background (flowers, jellyfish, fire, fireworks, ink in water) look best.
   playing videos and games, closes on any key, click or real mouse movement,
   can lock the screen when it closes.
 - **Settings window** with a live preview and a one-line explanation per setting.
-- **Update check:** the About tab in the settings tells you when a new version is out.
+- **Updates:** the settings check for a new version when they open and show a dot on
+  the About tab. On Windows and for .deb and .rpm installs, the update installs
+  from there.
 - **Light:** on Windows it used about 0.25% CPU while running (details in the
   [FAQ](#faq)).
 - **Free and open source:** MIT licence, written in Rust.
@@ -77,6 +79,12 @@ It installs to `%LOCALAPPDATA%\Programs\asciiglow` and adds "ASCII Glow
 Settings" to the Start menu. The wait time and lock can be
 changed later on its Screensaver page, which saves them into Windows' own
 screensaver settings.
+
+**Updating:** the settings check for a new version when they open and show a
+dot on the About tab. Press Update there; it downloads the new version,
+checks it, replaces the files and reopens the settings. The first version that
+has this button has to be installed the old way (run `install.cmd` from the
+new zip).
 
 **Uninstall:** run `uninstall.cmd`. It puts back the screensaver, wait time,
 display-off time and lock setting from before install, but leaves any of them
@@ -130,9 +138,13 @@ On Sway, Hyprland and niri, add the watcher to your compositor config
 
 Put pictures and videos in `~/Pictures/Screensaver` (the folder is a setting).
 
-**Updating:** install the new package the same way (Arch: `git pull` in the
-clone, then `makepkg -si` again). The watcher switches to the new version at
-your next login. "Check for updates" in the settings links to the release page.
+**Updating:** the settings check GitHub for a new version when they open and
+show a dot on the About tab. For .deb and .rpm installs, press Update there and
+enter your password in the desktop's dialog; it installs the package and
+restarts the watcher. The first version that has this button has to be
+installed the old way (download the package and install it as above). Arch
+(`git pull` in the clone, then `makepkg -si` again) and source installs update
+as before, and "Check for updates" links to the release page.
 
 **Remove:** `sudo apt remove asciiglow`, `sudo dnf remove asciiglow` or
 `sudo pacman -R asciiglow-bin`. It puts the old screen-off time back where it
@@ -211,7 +223,7 @@ it plays, and is cached, which keeps the screensaver light.
 
 **How heavy is it?**
 Measured on Windows 11 (Ryzen 7 9800X3D, RTX 5070 Ti, three monitors with one
-animated): about 0.25% CPU, 7 to 9% GPU and no network use (the only time it goes online is when you press Check for updates in the settings). Memory: 237 MB
+animated): about 0.25% CPU, 7 to 9% GPU and no network use while it runs (it only goes online when the settings open or when you press Check for updates, to ask GitHub for the latest version, and when you press Update). Memory: 237 MB
 working set (726 MB committed) and 842 MB of video memory, with full-screen
 surfaces on all three monitors (one of them 4K). All of it stayed flat over the
 whole run.

@@ -112,5 +112,17 @@ both, with Clear cache (deletes only the prepared videos, they are made again
 when needed), Open log and Clear log. Settings > About has the version, Check
 for updates, links, credits and what is coming next.
 
+## Updating
+
+Settings checks GitHub for a new version when it opens and shows a dot on the
+About tab. On .deb and .rpm installs the Update button there downloads the
+package, checks it against its published checksum, and installs it after you
+enter your password in the desktop's dialog (pkexec). It then restarts the idle
+watcher and reopens Settings. If pkexec is missing or the install fails, the
+message includes the `sudo apt install` or `sudo dnf install` command to run in
+a terminal. The first version with this button has to be installed the old way,
+and Arch and source installs are updated by hand (`git pull` and `makepkg -si`,
+or rebuild).
+
 If the machine has no usable GPU, the saver exits instead of showing a broken
 screen.

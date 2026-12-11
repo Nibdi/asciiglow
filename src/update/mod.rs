@@ -435,4 +435,20 @@ mod tests {
         let bad = release_with("../x", &WINDOWS_ASSETS);
         assert!(run_update(kind::InstallKind::Windows, &bad, &mut |_| {}).is_err());
     }
+
+    /// Run by hand against tests/fake_release.sh (its header says how to start it):
+    /// `ASCIIGLOW_UPDATE_API=... ASCIIGLOW_UPDATE_PREFIX=... cargo test -- --ignored fake_release`.
+    /// Checks the fake release and downloads its .deb without installing anything.
+    #[test]
+    #[ignore = "needs tests/fake_release.sh running and the two ASCIIGLOW_UPDATE_* variables"]
+    fn fake_release_end_to_end() {
+        let release = check().expect("check() against the fake release");
+        assert_eq!(release.version, "9.9.9");
+        let (file, sha) = assets::pick(&release, Target::Deb).expect("the fake release lists a .deb and its .sha256");
+        let dir = tempfile::tempdir().unwrap();
+        let path = download::download_verified(&file, &sha, dir.path()).expect("download_verified");
+        assert!(path.is_file());
+        // download_verified already compared the hash; the file stays on disk for the caller.
+        assert!(std::fs::metadata(&path).unwrap().len() > 0);
+    }
 }
