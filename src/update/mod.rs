@@ -15,6 +15,8 @@ pub mod kind;
 // The Windows finish-update mode calls it; Linux has no use for it.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub mod swap;
+#[cfg(target_os = "linux")]
+pub mod linux;
 #[cfg(windows)]
 pub mod windows;
 
@@ -110,12 +112,10 @@ impl UpdateStatus {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InstallOutcome {
     /// The new version was installed and starts by itself; this process should exit.
-    // Windows returns it; the Linux installer comes with the package step.
-    #[cfg_attr(not(windows), allow(dead_code))]
     Relaunching,
     /// The user cancelled (for example the password dialog); nothing changed.
-    // Only the Linux password dialog cancels; nothing builds this yet.
-    #[allow(dead_code)]
+    // Only the Linux password dialog cancels; the Windows install has no such step.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Cancelled,
 }
 
@@ -142,16 +142,17 @@ pub fn progress_status(status: &UpdateStatus, p: UpdateProgress) -> UpdateStatus
     }
 }
 
-/// Installs the downloaded `file` for this kind of copy. Linux packages come later.
+/// Installs the downloaded `file` for this kind of copy.
 ///
 /// `Ok(Relaunching)` may only be returned once the new process is running: the host
 /// exits right after it, so returning early would leave the user with no window at all.
-#[cfg_attr(not(windows), allow(unused_variables))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(unused_variables))]
 pub fn install(kind: InstallKind, file: &Path, release: &Release) -> Result<InstallOutcome, String> {
     match kind {
         #[cfg(windows)]
         InstallKind::Windows => windows::install(file, release),
-        InstallKind::Deb | InstallKind::Rpm => Err("not built yet".into()),
+        #[cfg(target_os = "linux")]
+        InstallKind::Deb | InstallKind::Rpm => linux::install(kind, file, release),
         _ => Err("this copy cannot update itself".into()),
     }
 }

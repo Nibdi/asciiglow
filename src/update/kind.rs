@@ -67,7 +67,7 @@ pub fn linux_kind(exe: &Path, owned_by_dpkg: bool, owned_by_rpm: bool) -> Instal
     }
 }
 
-const PACKAGE_BINARY: &str = "/usr/bin/asciiglow";
+pub(super) const PACKAGE_BINARY: &str = "/usr/bin/asciiglow";
 
 /// True when the command runs and exits 0.
 #[cfg(not(windows))]
