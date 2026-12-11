@@ -46,9 +46,9 @@ pub fn download_prefix() -> String {
     DOWNLOAD_PREFIX.to_string()
 }
 
-/// Reads `assets[]` from the release JSON, dropping any file whose URL is outside the download prefix.
-pub fn parse_assets(value: &serde_json::Value) -> Vec<Asset> {
-    let prefix = download_prefix();
+/// Reads `assets[]` from the release JSON, dropping any file whose URL does not start with `prefix`
+/// (callers pass `download_prefix()`).
+pub fn parse_assets(value: &serde_json::Value, prefix: &str) -> Vec<Asset> {
     let Some(list) = value.get("assets").and_then(|a| a.as_array()) else {
         return Vec::new();
     };
@@ -56,7 +56,7 @@ pub fn parse_assets(value: &serde_json::Value) -> Vec<Asset> {
         .filter_map(|a| {
             let name = a.get("name")?.as_str()?;
             let url = a.get("browser_download_url")?.as_str()?;
-            url.starts_with(&prefix)
+            url.starts_with(prefix)
                 .then(|| Asset { name: name.to_string(), url: url.to_string() })
         })
         .collect()
@@ -66,8 +66,8 @@ pub fn parse_assets(value: &serde_json::Value) -> Vec<Asset> {
 pub fn pick(release: &Release, target: Target) -> Option<(Asset, Asset)> {
     let wanted = |name: &str| match target {
         Target::Windows => name == "asciiglow-windows.zip",
-        Target::Deb => name.starts_with("asciiglow_") && name.ends_with(".deb"),
-        Target::Rpm => name.starts_with("asciiglow-") && name.ends_with(".rpm"),
+        Target::Deb => name.starts_with("asciiglow_") && name.ends_with("_amd64.deb"),
+        Target::Rpm => name.starts_with("asciiglow-") && name.ends_with(".x86_64.rpm"),
     };
     let file = release.assets.iter().find(|a| wanted(&a.name))?;
     let sha_name = format!("{}.sha256", file.name);
@@ -91,7 +91,7 @@ pub fn parse_sha256_file(text: &str, name: &str) -> Result<[u8; 32], String> {
 
 /// Decodes exactly 64 hex digits.
 fn decode_hex(hex: &str) -> Option<[u8; 32]> {
-    if hex.len() != 64 || !hex.is_ascii() {
+    if hex.len() != 64 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let mut out = [0u8; 32];
@@ -165,6 +165,18 @@ mod tests {
     }
 
     #[test]
+    fn pick_rejects_other_architectures_and_source_rpms() {
+        let r = release(&[
+            "asciiglow_0.6.0-1_arm64.deb",
+            "asciiglow_0.6.0-1_arm64.deb.sha256",
+            "asciiglow-0.6.0-1.src.rpm",
+            "asciiglow-0.6.0-1.src.rpm.sha256",
+        ]);
+        assert_eq!(pick(&r, Target::Deb), None);
+        assert_eq!(pick(&r, Target::Rpm), None);
+    }
+
+    #[test]
     fn foreign_url_dropped() {
         let json = r#"{"tag_name":"v0.6.0",
             "html_url":"https://github.com/Nibdi/asciiglow/releases/tag/v0.6.0",
@@ -172,9 +184,10 @@ mod tests {
               {"name":"asciiglow-windows.zip","browser_download_url":"https://evil.example/asciiglow-windows.zip"},
               {"name":"asciiglow-windows.zip.sha256","browser_download_url":"https://github.com/Nibdi/asciiglow/releases/download/v0.6.0/asciiglow-windows.zip.sha256"}
             ]}"#;
-        let r = crate::update::parse_latest(json).unwrap();
-        assert_eq!(r.assets.len(), 1);
-        assert_eq!(r.assets[0].name, "asciiglow-windows.zip.sha256");
+        let value: serde_json::Value = serde_json::from_str(json).unwrap();
+        let assets = parse_assets(&value, "https://github.com/Nibdi/asciiglow/releases/download/");
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].name, "asciiglow-windows.zip.sha256");
     }
 
     #[test]
@@ -186,6 +199,10 @@ mod tests {
         assert!(parse_sha256_file(&ok, "other.zip").is_err());
         assert!(parse_sha256_file("abcd  asciiglow-windows.zip\n", "asciiglow-windows.zip").is_err());
         assert!(parse_sha256_file("", "asciiglow-windows.zip").is_err());
+        // 64 chars, but "+f" is not hex (from_str_radix would accept "+f").
+        let plus = format!("+f{}", &HEX[2..]);
+        assert_eq!(plus.len(), 64);
+        assert!(parse_sha256_file(&format!("{plus}  x\n"), "x").is_err());
     }
 
     #[test]

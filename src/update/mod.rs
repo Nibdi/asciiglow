@@ -60,7 +60,7 @@ pub fn parse_latest(json: &str) -> Result<Release, String> {
         (Some(tag), Some(url)) if url.starts_with(RELEASE_URL_PREFIX) => Ok(Release {
             version: tag.strip_prefix(['v', 'V']).unwrap_or(tag).to_string(),
             url: url.to_string(),
-            assets: assets::parse_assets(&value),
+            assets: assets::parse_assets(&value, &assets::download_prefix()),
         }),
         (Some(_), Some(_)) => Err("unexpected answer from GitHub".to_string()),
         _ => Err(value
