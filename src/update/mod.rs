@@ -102,6 +102,11 @@ pub enum UpdateStatus {
 }
 
 impl UpdateStatus {
+    /// The update itself runs (download or install): Settings must not change under it.
+    pub fn is_updating(&self) -> bool {
+        matches!(self, UpdateStatus::Downloading(_) | UpdateStatus::Installing(_))
+    }
+
     /// An update is being asked about, downloaded or installed: no new check or update may start.
     pub fn is_busy(&self) -> bool {
         matches!(self, UpdateStatus::Confirm(_) | UpdateStatus::Downloading(_) | UpdateStatus::Installing(_))
@@ -139,6 +144,25 @@ pub fn progress_status(status: &UpdateStatus, p: UpdateProgress) -> UpdateStatus
         UpdateProgress::Done(InstallOutcome::Cancelled) => UpdateStatus::Available(release),
         UpdateProgress::Done(InstallOutcome::Relaunching) => status.clone(),
         UpdateProgress::Failed(reason) => UpdateStatus::UpdateFailed(release, reason),
+    }
+}
+
+/// What the host does after the update thread reported something.
+#[derive(Debug, PartialEq)]
+pub struct JobStep {
+    pub status: UpdateStatus,
+    /// The thread has nothing more to say: stop listening to it.
+    pub finished: bool,
+    /// The new version is running: this process should exit.
+    pub exit: bool,
+}
+
+/// The one place that turns a report from the update thread into the next status.
+pub fn job_step(status: &UpdateStatus, p: UpdateProgress) -> JobStep {
+    JobStep {
+        finished: !matches!(p, UpdateProgress::Installing),
+        exit: matches!(p, UpdateProgress::Done(InstallOutcome::Relaunching)),
+        status: progress_status(status, p),
     }
 }
 
@@ -423,6 +447,27 @@ mod tests {
         );
         // Not in an update: nothing to move.
         assert_eq!(progress_status(&UpdateStatus::Idle, UpdateProgress::Installing), UpdateStatus::Idle);
+    }
+
+    #[test]
+    fn job_steps() {
+        let r = release_with("0.3.0", &[]);
+        let down = UpdateStatus::Downloading(r.clone());
+        let inst = UpdateStatus::Installing(r.clone());
+        // The install starting is not the end; the thread keeps reporting.
+        let step = job_step(&down, UpdateProgress::Installing);
+        assert_eq!(step, JobStep { status: inst.clone(), finished: false, exit: false });
+        // Relaunching ends the thread and asks the host to exit, with the status kept.
+        let step = job_step(&inst, UpdateProgress::Done(InstallOutcome::Relaunching));
+        assert_eq!(step, JobStep { status: inst.clone(), finished: true, exit: true });
+        // Cancelled and failed end the thread but keep the window.
+        let step = job_step(&inst, UpdateProgress::Done(InstallOutcome::Cancelled));
+        assert_eq!(step, JobStep { status: UpdateStatus::Available(r.clone()), finished: true, exit: false });
+        let step = job_step(&down, UpdateProgress::Failed("boom".into()));
+        assert_eq!(step, JobStep { status: UpdateStatus::UpdateFailed(r.clone(), "boom".into()), finished: true, exit: false });
+        assert!(down.is_updating() && inst.is_updating());
+        assert!(!UpdateStatus::Confirm(r.clone()).is_updating());
+        assert!(!UpdateStatus::Available(r).is_updating());
     }
 
     #[test]

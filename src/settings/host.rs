@@ -261,7 +261,7 @@ impl Host {
         }
     }
 
-    /// The Update button, the confirm answer, and the progress of a running update.
+    /// The Update button and the confirm answer.
     fn update_actions(&mut self, actions: &ui::UiActions) {
         if actions.start_update {
             if let crate::update::UpdateStatus::Available(r) = &self.update {
@@ -283,25 +283,27 @@ impl Host {
             }
             self.open_error = None;
         }
-        if let Some(rx) = &self.update_job {
-            let progress = match rx.try_recv() {
-                Ok(p) => Some(p),
-                Err(std::sync::mpsc::TryRecvError::Empty) => None,
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    Some(crate::update::UpdateProgress::Failed("the update stopped unexpectedly".into()))
-                }
-            };
-            if let Some(p) = progress {
-                let last = !matches!(p, crate::update::UpdateProgress::Installing);
-                if matches!(p, crate::update::UpdateProgress::Done(crate::update::InstallOutcome::Relaunching)) {
-                    self.exit_requested = true;
-                }
-                self.update = crate::update::progress_status(&self.update, p);
-                if last {
-                    self.update_job = None;
-                }
+    }
+
+    /// Reads what the update thread reported and moves the status on. True when the
+    /// status changed. Runs from the event loop, not from drawing: a window that gets
+    /// no redraws (minimized, on another workspace) must still finish the update.
+    fn poll_update_job(&mut self) -> bool {
+        let Some(rx) = &self.update_job else { return false };
+        let progress = match rx.try_recv() {
+            Ok(p) => p,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                crate::update::UpdateProgress::Failed("the update stopped unexpectedly".into())
             }
+        };
+        let step = crate::update::job_step(&self.update, progress);
+        self.exit_requested |= step.exit;
+        self.update = step.status;
+        if step.finished {
+            self.update_job = None;
         }
+        true
     }
 
     fn effective(&self) -> Config {
@@ -502,15 +504,7 @@ impl Host {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let save_label = if self.load_error.is_some() { "Overwrite broken config" } else { "Save" };
-                if ui.add(egui::Button::new(save_label).fill(ui::ACCENT)).clicked() {
-                    action = Some("save");
-                }
-                if ui.button("Revert").clicked() {
-                    action = Some("revert");
-                }
-                if ui.button("Reset to defaults").clicked() {
-                    action = Some("reset");
-                }
+                action = ui::footer_buttons(ui, save_label, self.update.is_updating());
                 if dirty {
                     ui.colored_label(egui::Color32::from_rgb(230, 180, 60), "unsaved changes");
                 } else if let Some(n) = &self.note {
@@ -889,6 +883,11 @@ impl ApplicationHandler for Host {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.poll_update_job() {
+            if let Some(gfx) = &self.gfx {
+                gfx.window.request_redraw();
+            }
+        }
         if self.exit_requested {
             el.exit();
             return;

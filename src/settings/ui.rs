@@ -186,16 +186,47 @@ pub fn page(ui: &mut Ui, tab: Tab, c: &mut Config, monitors: &Result<Vec<Monitor
     ui.heading(tab.title());
     ui.label(RichText::new(tab.subtitle()).weak());
     ui.add_space(18.0);
-    let mut actions = UiActions::default();
-    match tab {
-        Tab::Look => look(ui, c),
-        Tab::Motion => motion(ui, c),
-        Tab::Framing => framing(ui, c),
-        Tab::Screensaver => actions = screensaver(ui, c, monitors, platform),
-        Tab::Advanced => actions = advanced(ui, c, info),
-        Tab::About => actions = about(ui, platform, info),
-    }
-    actions
+    // While an update downloads or installs the settings are locked: the app exits when
+    // it is done, so a change made meanwhile would be lost without a word. About stays
+    // live to show the progress.
+    let locked = info.update.is_updating() && tab != Tab::About;
+    ui.add_enabled_ui(!locked, |ui| match tab {
+        Tab::Look => {
+            look(ui, c);
+            UiActions::default()
+        }
+        Tab::Motion => {
+            motion(ui, c);
+            UiActions::default()
+        }
+        Tab::Framing => {
+            framing(ui, c);
+            UiActions::default()
+        }
+        Tab::Screensaver => screensaver(ui, c, monitors, platform),
+        Tab::Advanced => advanced(ui, c, info),
+        Tab::About => about(ui, platform, info),
+    })
+    .inner
+}
+
+/// The Save, Revert and Reset buttons of the footer: "save", "revert" or "reset" when one
+/// is pressed. `locked` (an update is running) disables all three.
+pub fn footer_buttons(ui: &mut Ui, save_label: &str, locked: bool) -> Option<&'static str> {
+    ui.add_enabled_ui(!locked, |ui| {
+        let mut action = None;
+        if ui.add(egui::Button::new(save_label).fill(ACCENT)).clicked() {
+            action = Some("save");
+        }
+        if ui.button("Revert").clicked() {
+            action = Some("revert");
+        }
+        if ui.button("Reset to defaults").clicked() {
+            action = Some("reset");
+        }
+        action
+    })
+    .inner
 }
 
 /// Colour styles as stored in the config, with the names Settings shows.
@@ -1447,6 +1478,75 @@ mod tests {
 
     fn rel() -> Release {
         Release { version: "9.9.9".into(), url: "u".into(), assets: vec![] }
+    }
+
+    /// Draws `f` and then presses the widget whose text is `label` with a real pointer click
+    /// over four frames. Returns what `f` returned in each frame.
+    fn click_label<R>(label: &str, mut f: impl FnMut(&mut Ui) -> R) -> Vec<R> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0));
+        let mut results = Vec::new();
+        let mut frame = |events: Vec<egui::Event>, results: &mut Vec<R>| -> Option<egui::Pos2> {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut full = ctx.run_ui(input, |ui| results.push(f(ui)));
+            full.textures_delta.clear();
+            full.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(s.shape.visual_bounding_rect().center()),
+                _ => None,
+            })
+        };
+        let pos = frame(vec![], &mut results).unwrap_or_else(|| panic!("no {label:?} on screen"));
+        let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        frame(vec![egui::Event::PointerMoved(pos)], &mut results);
+        frame(vec![button(true)], &mut results);
+        frame(vec![button(false)], &mut results);
+        results
+    }
+
+    fn page_info(update: &UpdateStatus) -> PageInfo<'_> {
+        PageInfo { update, install: InstallKind::Deb, open_error: None, sizes: (0, 0), file_error: None, dirty: false }
+    }
+
+    #[test]
+    fn settings_cannot_change_while_an_update_runs() {
+        let monitors = Ok(vec![]);
+        let click = |status: &UpdateStatus, tab, label| {
+            let mut c = Config::default();
+            click_label(label, |ui| {
+                page(ui, tab, &mut c, &monitors, Platform::Linux, &page_info(status));
+            });
+            c
+        };
+        let before = Config::default();
+        // The same clicks change the settings when nothing runs, so the test can fail.
+        for status in [UpdateStatus::Idle, UpdateStatus::Available(rel()), UpdateStatus::Confirm(rel())] {
+            assert_ne!(click(&status, Tab::Look, "Braille dots").braille, before.braille, "{status:?}");
+            assert_ne!(click(&status, Tab::Look, "Long (70)").ramp, before.ramp, "{status:?}");
+        }
+        for status in [UpdateStatus::Downloading(rel()), UpdateStatus::Installing(rel())] {
+            assert_eq!(click(&status, Tab::Look, "Braille dots").braille, before.braille, "{status:?}");
+            assert_eq!(click(&status, Tab::Look, "Long (70)").ramp, before.ramp, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn about_stays_live_while_an_update_runs() {
+        let status = UpdateStatus::Downloading(rel());
+        let mut c = Config::default();
+        let out = click_label("GitHub page", |ui| page(ui, Tab::About, &mut c, &Ok(vec![]), Platform::Linux, &page_info(&status)));
+        assert!(out.iter().any(|a| a.open_release.as_deref() == Some(update::GITHUB_URL)));
+        let (texts, _) = draw_update(&mut c, &Ok(vec![]), Tab::About, Platform::Linux, &status, None);
+        assert!(texts.iter().any(|t| t == "Downloading..."), "{texts:?}");
+    }
+
+    #[test]
+    fn footer_buttons_are_locked_while_an_update_runs() {
+        for (label, want) in [("Save", "save"), ("Revert", "revert"), ("Reset to defaults", "reset")] {
+            let free = click_label(label, |ui| footer_buttons(ui, "Save", false));
+            assert!(free.contains(&Some(want)), "{label}");
+            let locked = click_label(label, |ui| footer_buttons(ui, "Save", true));
+            assert!(locked.iter().all(Option::is_none), "{label}");
+        }
     }
 
     #[test]
