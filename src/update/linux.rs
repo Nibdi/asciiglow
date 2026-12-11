@@ -36,14 +36,15 @@ pub fn pkexec_outcome(code: Option<i32>) -> PkexecOutcome {
 }
 
 /// The process ids of this user's `asciiglow --daemon`, found by reading
-/// `<proc_root>/<pid>/cmdline`. Settings and the saver are not matched.
-pub fn daemon_pids(proc_root: &Path, uid: u32) -> Vec<i32> {
+/// `<proc_root>/<pid>/cmdline`. Settings and the saver are not matched, and
+/// `own_pid` (the caller) is never returned.
+pub fn daemon_pids(proc_root: &Path, uid: u32, own_pid: i32) -> Vec<i32> {
     let Ok(entries) = fs::read_dir(proc_root) else { return Vec::new() };
     let mut pids: Vec<i32> = entries
         .flatten()
         .filter_map(|e| {
             let pid: i32 = e.file_name().to_str()?.parse().ok()?;
-            if e.metadata().ok()?.uid() != uid {
+            if pid == own_pid || e.metadata().ok()?.uid() != uid {
                 return None;
             }
             let cmdline = fs::read(e.path().join("cmdline")).ok()?;
@@ -71,11 +72,12 @@ fn shell_word(s: &str) -> String {
     }
 }
 
-/// The package manager's own command for the file, for the terminal hint and for pkexec.
+/// The package manager for the file: its absolute path for pkexec (so a PATH entry
+/// cannot swap it) and the short name shown in the terminal hint.
 fn manager_command(kind: InstallKind) -> Option<(&'static str, &'static str)> {
     match kind {
-        InstallKind::Deb => Some(("apt-get", "apt")),
-        InstallKind::Rpm => Some(("dnf", "dnf")),
+        InstallKind::Deb => Some(("/usr/bin/apt-get", "apt")),
+        InstallKind::Rpm => Some(("/usr/bin/dnf", "dnf")),
         _ => None,
     }
 }
@@ -214,7 +216,9 @@ pub fn install(kind: InstallKind, file: &Path, release: &Release) -> Result<Inst
     }
 
     // The new files are in place; what follows is best effort except opening Settings.
-    let pids = effective_uid().map(|uid| daemon_pids(Path::new("/proc"), uid)).unwrap_or_default();
+    let pids = effective_uid()
+        .map(|uid| daemon_pids(Path::new("/proc"), uid, std::process::id() as i32))
+        .unwrap_or_default();
     if !pids.is_empty() {
         stop_daemons(&pids);
         start_daemon();
@@ -261,10 +265,12 @@ mod tests {
         // A process without a readable cmdline (a kernel thread) is skipped.
         fs::create_dir(root.path().join("104")).unwrap();
         let me = effective_uid().unwrap();
-        assert_eq!(daemon_pids(root.path(), me), vec![100, 103]);
+        assert_eq!(daemon_pids(root.path(), me, 1), vec![100, 103]);
+        // The caller's own pid is left out.
+        assert_eq!(daemon_pids(root.path(), me, 100), vec![103]);
         // Someone else's processes are never touched.
-        assert_eq!(daemon_pids(root.path(), me + 1), Vec::<i32>::new());
-        assert_eq!(daemon_pids(&root.path().join("missing"), me), Vec::<i32>::new());
+        assert_eq!(daemon_pids(root.path(), me + 1, 1), Vec::<i32>::new());
+        assert_eq!(daemon_pids(&root.path().join("missing"), me, 1), Vec::<i32>::new());
     }
 
     #[test]
@@ -272,6 +278,8 @@ mod tests {
         assert!(is_daemon_cmdline(b"/usr/bin/asciiglow\0--daemon\0"));
         assert!(!is_daemon_cmdline(b"/usr/bin/asciiglow\0--settings\0"));
         assert!(!is_daemon_cmdline(b"/usr/bin/asciiglow-other\0--daemon\0"));
+        assert!(!is_daemon_cmdline(b"/usr/bin/asciiglow-old\0--daemon\0"));
+        assert!(!is_daemon_cmdline(b"vim\0asciiglow\0--daemon\0"));
         assert!(!is_daemon_cmdline(b"--daemon\0"));
         assert!(!is_daemon_cmdline(b""));
     }
