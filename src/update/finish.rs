@@ -53,11 +53,12 @@ pub fn no_marker_message(why: NoMarker) -> String {
     }
 }
 
-/// Of the folders in `update\`, the ones to delete: all but the newest version.
-/// Names that are not versions are junk and go too.
-pub fn old_work_folders(names: &[String]) -> Vec<String> {
-    let newest = names.iter().filter_map(|n| parse_version(n).map(|v| (v, n))).max().map(|(_, n)| n);
-    names.iter().filter(|n| Some(*n) != newest).cloned().collect()
+/// Of the folders in `update\`, the ones to delete: every version this copy already is
+/// (or is newer than), so a finished update leaves nothing behind. Only a newer version,
+/// an update still under way, stays. Names that are not versions are junk and go too.
+pub fn old_work_folders(names: &[String], current: &str) -> Vec<String> {
+    let current = parse_version(current);
+    names.iter().filter(|n| parse_version(n).is_none_or(|v| Some(v) <= current)).cloned().collect()
 }
 
 /// Where a failed update leaves its reason for Settings to show.
@@ -128,14 +129,14 @@ mod tests {
     }
 
     #[test]
-    fn keeps_only_the_newest_work_folder() {
+    fn deletes_work_folders_up_to_the_running_version() {
         let names = |a: &[&str]| args(a);
-        assert_eq!(old_work_folders(&names(&["0.5.1", "0.10.0", "0.9.9"])), names(&["0.5.1", "0.9.9"]));
-        assert_eq!(old_work_folders(&names(&["0.6.0"])), Vec::<String>::new());
-        assert_eq!(old_work_folders(&[]), Vec::<String>::new());
-        // Not a version: deleted, and never taken for the newest.
-        assert_eq!(old_work_folders(&names(&["junk", "0.6.0"])), names(&["junk"]));
-        assert_eq!(old_work_folders(&names(&["junk"])), names(&["junk"]));
+        // Running 0.6.0: older and equal versions go, a newer one (update under way) stays.
+        assert_eq!(old_work_folders(&names(&["0.5.1", "0.6.0", "0.10.0"]), "0.6.0"), names(&["0.5.1", "0.6.0"]));
+        assert_eq!(old_work_folders(&names(&["0.6.1"]), "0.6.0"), Vec::<String>::new());
+        assert_eq!(old_work_folders(&[], "0.6.0"), Vec::<String>::new());
+        // Not a version: junk, deleted.
+        assert_eq!(old_work_folders(&names(&["junk", "0.7.0"]), "0.6.0"), names(&["junk"]));
     }
 
     #[test]

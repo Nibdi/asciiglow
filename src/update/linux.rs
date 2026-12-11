@@ -101,13 +101,14 @@ fn exit_detail(code: Option<i32>) -> String {
 const DESKTOP_VARS: [&str; 6] =
     ["WAYLAND_DISPLAY", "XDG_RUNTIME_DIR", "XDG_SESSION_TYPE", "XDG_CURRENT_DESKTOP", "DISPLAY", "DBUS_SESSION_BUS_ADDRESS"];
 
-/// The `systemd-run` arguments that start the idle watcher as a user service,
-/// passing on those of `vars` that are set.
-fn systemd_run_args(vars: &[&str], is_set: impl Fn(&str) -> bool) -> Vec<String> {
+/// The `systemd-run` arguments that start `asciiglow <mode>` (the idle watcher or Settings)
+/// as its own user service, passing on those of `vars` that are set. Its own service, so it
+/// is not stopped with this process when this one was itself started as a service.
+fn systemd_run_args(vars: &[&str], is_set: impl Fn(&str) -> bool, mode: &str) -> Vec<String> {
     let mut args = vec!["--user".to_string(), "--collect".to_string()];
     args.extend(vars.iter().filter(|v| is_set(v)).map(|v| format!("--setenv={v}")));
     args.push(PACKAGE_BINARY.to_string());
-    args.push("--daemon".to_string());
+    args.push(mode.to_string());
     args
 }
 
@@ -171,10 +172,10 @@ fn spawn_detached(program: &str, args: &[&str]) -> Result<(), String> {
         .map_err(|e| format!("could not start {program}: {e}"))
 }
 
-/// Starts the idle watcher as a user service so it outlives this window; a detached
+/// Starts `asciiglow <mode>` as a user service so it outlives this window; a detached
 /// spawn when systemd-run is missing or refuses.
-fn start_daemon() {
-    let args = systemd_run_args(&DESKTOP_VARS, |v| std::env::var_os(v).is_some());
+fn start_as_service(mode: &str) -> Result<(), String> {
+    let args = systemd_run_args(&DESKTOP_VARS, |v| std::env::var_os(v).is_some(), mode);
     let ok = Command::new("systemd-run")
         .args(&args)
         .stdin(Stdio::null())
@@ -182,8 +183,37 @@ fn start_daemon() {
         .stderr(Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
-    if !ok {
-        let _ = spawn_detached(PACKAGE_BINARY, &["--daemon"]);
+    if ok { Ok(()) } else { spawn_detached(PACKAGE_BINARY, &[mode]) }
+}
+
+/// Of the entries in the temp folder, the update folders to delete: those of a version this
+/// copy already is (or is newer than). Anything not named like an update folder is left alone.
+fn stale_work_dirs(names: &[String], current: &str) -> Vec<String> {
+    let current = super::parse_version(current);
+    names
+        .iter()
+        .filter(|n| {
+            n.strip_prefix("asciiglow-update-")
+                .and_then(super::parse_version)
+                .is_some_and(|v| Some(v) <= current)
+        })
+        .cloned()
+        .collect()
+}
+
+/// Deletes update folders left in the temp folder by a finished update. Only real folders
+/// (not links) owned by this user. Best effort.
+pub fn clean_work_dirs() {
+    let tmp = std::env::temp_dir();
+    let Ok(uid) = effective_uid() else { return };
+    let Ok(entries) = fs::read_dir(&tmp) else { return };
+    let names: Vec<String> = entries.flatten().filter_map(|e| e.file_name().into_string().ok()).collect();
+    for name in stale_work_dirs(&names, super::CURRENT) {
+        let path = tmp.join(&name);
+        let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+        if meta.is_dir() && meta.uid() == uid {
+            let _ = fs::remove_dir_all(&path);
+        }
     }
 }
 
@@ -221,9 +251,9 @@ pub fn install(kind: InstallKind, file: &Path, release: &Release) -> Result<Inst
         .unwrap_or_default();
     if !pids.is_empty() {
         stop_daemons(&pids);
-        start_daemon();
+        let _ = start_as_service("--daemon");
     }
-    spawn_detached(PACKAGE_BINARY, &["--settings"])
+    start_as_service("--settings")
         .map(|()| InstallOutcome::Relaunching)
         .map_err(|_| super::installed_not_reopened(&release.version))
 }
@@ -304,11 +334,25 @@ mod tests {
 
     #[test]
     fn idle_watcher_service_gets_only_the_desktop_vars_that_are_set() {
-        let args = systemd_run_args(&DESKTOP_VARS, |v| v == "WAYLAND_DISPLAY" || v == "XDG_RUNTIME_DIR");
+        let args = systemd_run_args(&DESKTOP_VARS, |v| v == "WAYLAND_DISPLAY" || v == "XDG_RUNTIME_DIR", "--daemon");
         assert_eq!(
             args,
             ["--user", "--collect", "--setenv=WAYLAND_DISPLAY", "--setenv=XDG_RUNTIME_DIR", "/usr/bin/asciiglow", "--daemon"]
         );
+        // Settings is reopened the same way, as its own service.
+        let args = systemd_run_args(&DESKTOP_VARS, |_| false, "--settings");
+        assert_eq!(args, ["--user", "--collect", "/usr/bin/asciiglow", "--settings"]);
+    }
+
+    #[test]
+    fn stale_work_dirs_are_update_folders_up_to_the_running_version() {
+        let names: Vec<String> =
+            ["asciiglow-update-0.5.0", "asciiglow-update-0.6.0", "asciiglow-update-0.7.0", "asciiglow-update-junk", "other-0.1.0", "asciiglow-saver"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
+        assert_eq!(stale_work_dirs(&names, "0.6.0"), ["asciiglow-update-0.5.0", "asciiglow-update-0.6.0"]);
+        assert!(stale_work_dirs(&names, "0.4.0").is_empty());
     }
 
     #[test]

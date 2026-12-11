@@ -68,6 +68,9 @@ fn main() {
         }
     }
     if std::env::args().any(|a| a == "--settings") {
+        // A finished update leaves its download in the temp folder.
+        #[cfg(target_os = "linux")]
+        update::linux::clean_work_dirs();
         settings::run(config::default_config_path());
         return;
     }

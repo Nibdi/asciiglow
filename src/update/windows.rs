@@ -175,7 +175,7 @@ pub fn startup_recovery() {
     let updates = crate::config::cache_dir().join("update");
     let Ok(entries) = std::fs::read_dir(&updates) else { return };
     let names: Vec<String> = entries.flatten().filter(|e| e.path().is_dir()).filter_map(|e| e.file_name().into_string().ok()).collect();
-    for name in finish::old_work_folders(&names) {
+    for name in finish::old_work_folders(&names, super::CURRENT) {
         let _ = std::fs::remove_dir_all(updates.join(name));
     }
 }
