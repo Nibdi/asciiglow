@@ -11,6 +11,9 @@ use kind::InstallKind;
 pub mod assets;
 pub mod download;
 pub mod kind;
+// used by the Windows finish-update mode (Task 6)
+#[allow(dead_code)]
+pub mod swap;
 
 /// Release links must point into this repo before they are opened in a browser.
 const RELEASE_URL_PREFIX: &str = "https://github.com/Nibdi/asciiglow/";
