@@ -1,12 +1,14 @@
 //! Checks GitHub for a newer release of the app. The check runs curl, so no
 //! HTTP client crate is needed; the answer is parsed with serde_json.
 
-use std::path::Path;
 use std::process::Command;
+
+use assets::Target;
 
 // The updater tasks that follow use all of this; until then parts are unused.
 #[allow(dead_code)]
 pub mod assets;
+pub mod kind;
 
 /// Release links must point into this repo before they are opened in a browser.
 const RELEASE_URL_PREFIX: &str = "https://github.com/Nibdi/asciiglow/";
@@ -76,16 +78,33 @@ pub enum UpdateStatus {
     Idle,
     Checking,
     Latest,
+    /// A newer release, with a download for this system when one is needed.
     Available(Release),
+    /// A newer release, but its download for this system is missing.
+    NotReady(Release),
     Failed(String),
 }
 
-/// Turns a check result into the status shown in settings.
-pub fn status_from(result: Result<Release, String>, current: &str) -> UpdateStatus {
+/// Turns a pressed check's result into the status shown in settings. With a
+/// `target` (an installed copy that updates itself) a newer release counts only
+/// when it has the file for it; without one the user updates by hand.
+pub fn status_from(result: Result<Release, String>, current: &str, target: Option<Target>) -> UpdateStatus {
     match result {
-        Ok(release) if is_newer(&release.version, current) => UpdateStatus::Available(release),
+        Ok(release) if is_newer(&release.version, current) => match target {
+            Some(t) if assets::pick(&release, t).is_none() => UpdateStatus::NotReady(release),
+            _ => UpdateStatus::Available(release),
+        },
         Ok(_) => UpdateStatus::Latest,
         Err(e) => UpdateStatus::Failed(e),
+    }
+}
+
+/// The automatic check on opening settings: silent. Only a release ready to
+/// install gives `Available`; everything else is `Idle`.
+pub fn status_from_auto(result: Result<Release, String>, current: &str, target: Option<Target>) -> UpdateStatus {
+    match status_from(result, current, target) {
+        status @ UpdateStatus::Available(_) => status,
+        _ => UpdateStatus::Idle,
     }
 }
 
@@ -128,22 +147,6 @@ pub fn check() -> Result<Release, String> {
     parse_latest(&String::from_utf8_lossy(&output.stdout))
 }
 
-/// How the Linux copy was installed: by a .deb or .rpm, or from source.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LinuxInstall {
-    Package,
-    Source,
-}
-
-/// A package installs under /usr; install.sh puts the binary in the user's home.
-pub fn linux_install(exe: &Path) -> LinuxInstall {
-    if exe.starts_with("/usr/") {
-        LinuxInstall::Package
-    } else {
-        LinuxInstall::Source
-    }
-}
-
 /// Opens `url` in the default browser. Spawns only; does not wait for it.
 pub fn open_url(url: &str) -> Result<(), String> {
     let program = if cfg!(windows) { "explorer.exe" } else { "xdg-open" };
@@ -157,12 +160,6 @@ pub fn open_url(url: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn package_copy_is_detected_by_path() {
-        assert_eq!(linux_install(Path::new("/usr/bin/asciiglow")), LinuxInstall::Package);
-        assert_eq!(linux_install(Path::new("/home/neo/.local/bin/asciiglow")), LinuxInstall::Source);
-    }
 
     #[test]
     fn versions() {
@@ -211,14 +208,69 @@ mod tests {
         );
     }
 
+    fn release_with(version: &str, names: &[&str]) -> Release {
+        let prefix = "https://github.com/Nibdi/asciiglow/releases/download/v9.9.9/";
+        Release {
+            version: version.into(),
+            url: "u".into(),
+            assets: names.iter().map(|n| assets::Asset { name: n.to_string(), url: format!("{prefix}{n}") }).collect(),
+        }
+    }
+
+    const WINDOWS_ASSETS: [&str; 2] = ["asciiglow-windows.zip", "asciiglow-windows.zip.sha256"];
+
     #[test]
     fn statuses() {
-        let r = Release { version: "0.3.0".into(), url: "u".into(), assets: vec![] };
-        assert_eq!(status_from(Ok(r.clone()), "0.2.1"), UpdateStatus::Available(r));
+        let r = release_with("0.3.0", &[]);
+        // No target (source install, other): newer is Available, those users update by hand.
+        assert_eq!(status_from(Ok(r.clone()), "0.2.1", None), UpdateStatus::Available(r));
+        assert_eq!(status_from(Ok(release_with("0.2.0", &[])), "0.2.1", None), UpdateStatus::Latest);
+        assert_eq!(status_from(Err("x".into()), "0.2.1", None), UpdateStatus::Failed("x".into()));
+    }
+
+    #[test]
+    fn pressed_check_goes_through_the_target() {
+        let none = release_with("0.3.0", &[]);
         assert_eq!(
-            status_from(Ok(Release { version: "0.2.0".into(), url: "u".into(), assets: vec![] }), "0.2.1"),
-            UpdateStatus::Latest
+            status_from(Ok(none.clone()), "0.2.1", Some(Target::Windows)),
+            UpdateStatus::NotReady(none)
         );
-        assert_eq!(status_from(Err("x".into()), "0.2.1"), UpdateStatus::Failed("x".into()));
+        let ready = release_with("0.3.0", &WINDOWS_ASSETS);
+        assert_eq!(
+            status_from(Ok(ready.clone()), "0.2.1", Some(Target::Windows)),
+            UpdateStatus::Available(ready.clone())
+        );
+        // Assets for another system do not count.
+        assert_eq!(status_from(Ok(ready.clone()), "0.2.1", Some(Target::Deb)), UpdateStatus::NotReady(ready));
+        // Not newer: Latest, whatever the assets.
+        let old = release_with("0.2.1", &[]);
+        assert_eq!(status_from(Ok(old), "0.2.1", Some(Target::Windows)), UpdateStatus::Latest);
+    }
+
+    #[test]
+    fn auto_status_is_silent() {
+        let t = Some(Target::Windows);
+        assert_eq!(status_from_auto(Err("offline".into()), "0.2.1", t), UpdateStatus::Idle);
+        assert_eq!(status_from_auto(Ok(release_with("0.2.1", &WINDOWS_ASSETS)), "0.2.1", t), UpdateStatus::Idle);
+        assert_eq!(status_from_auto(Ok(release_with("0.2.0", &WINDOWS_ASSETS)), "0.2.1", t), UpdateStatus::Idle);
+        assert_eq!(status_from_auto(Ok(release_with("0.3.0", &[])), "0.2.1", t), UpdateStatus::Idle);
+        let ready = release_with("0.3.0", &WINDOWS_ASSETS);
+        assert_eq!(status_from_auto(Ok(ready.clone()), "0.2.1", t), UpdateStatus::Available(ready));
+        // No target: newer is Available, as for a pressed check.
+        let bare = release_with("0.3.0", &[]);
+        assert_eq!(status_from_auto(Ok(bare.clone()), "0.2.1", None), UpdateStatus::Available(bare));
+    }
+
+    #[test]
+    fn parse_latest_keeps_only_assets_under_the_download_prefix() {
+        let json = r#"{"tag_name":"v9.9.9",
+            "html_url":"https://github.com/Nibdi/asciiglow/releases/tag/v9.9.9",
+            "assets":[
+              {"name":"asciiglow-windows.zip","browser_download_url":"https://evil.example/asciiglow-windows.zip"},
+              {"name":"asciiglow-windows.zip.sha256","browser_download_url":"https://github.com/Nibdi/asciiglow/releases/download/v9.9.9/asciiglow-windows.zip.sha256"}
+            ]}"#;
+        let release = parse_latest(json).unwrap();
+        assert_eq!(release.assets.len(), 1);
+        assert_eq!(release.assets[0].name, "asciiglow-windows.zip.sha256");
     }
 }

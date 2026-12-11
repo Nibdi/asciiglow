@@ -7,12 +7,15 @@ const ROW_HEIGHT: f32 = 50.0;
 const ICON_SIZE: f32 = 24.0;
 const PAD_LEFT: f32 = 14.0;
 const GAP: f32 = 14.0;
+const DOT_RADIUS: f32 = 4.0;
+const DOT_GAP: f32 = 8.0;
 const MUTED: Color32 = Color32::from_rgb(0xb5, 0xb5, 0xb5);
 const HOVER_FILL: Color32 = Color32::from_rgb(0x22, 0x22, 0x22);
 const SELECTED_FILL: Color32 = Color32::from_rgb(0x2a, 0x12, 0x18);
 
 /// The brand row and one clickable row per tab. A click sets `current`.
-pub fn sidebar(ui: &mut Ui, current: &mut Tab) {
+/// With `dot`, a small accent dot after "About" says an update is ready.
+pub fn sidebar(ui: &mut Ui, current: &mut Tab, dot: bool) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(10.0);
@@ -37,13 +40,16 @@ pub fn sidebar(ui: &mut Ui, current: &mut Tab) {
             egui::vec2(ICON_SIZE, ICON_SIZE),
         );
         icon(p, icon_rect, tab, icon_color);
-        p.text(
+        let text_rect = p.text(
             Pos2::new(icon_rect.max.x + GAP, rect.center().y),
             Align2::LEFT_CENTER,
             tab.title(),
             FontId::proportional(19.0),
             text_color,
         );
+        if dot && tab == Tab::About {
+            p.circle_filled(Pos2::new(text_rect.max.x + DOT_GAP + DOT_RADIUS, rect.center().y), DOT_RADIUS, ACCENT);
+        }
         if response.has_focus() {
             p.rect_stroke(rect, 8.0, ui.visuals().selection.stroke, StrokeKind::Inside);
         }
@@ -133,28 +139,51 @@ mod tests {
 
     /// Run one frame of the sidebar; return the drawn text with its screen rect.
     fn frame(ctx: &egui::Context, events: Vec<egui::Event>, current: &mut Tab) -> Vec<(String, Rect)> {
+        frame_dot(ctx, events, current, false).0
+    }
+
+    /// Like `frame`, also returning every filled circle as (centre, radius, fill).
+    fn frame_dot(ctx: &egui::Context, events: Vec<egui::Event>, current: &mut Tab, dot: bool) -> (Vec<(String, Rect)>, Vec<(Pos2, f32, Color32)>) {
         let input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(220.0, 600.0))),
             events,
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            sidebar(ui, current);
+            sidebar(ui, current, dot);
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
+        let mut circles = Vec::new();
         for s in out.shapes {
-            collect(&s.shape, &mut texts);
+            collect(&s.shape, &mut texts, &mut circles);
         }
-        texts
+        (texts, circles)
     }
 
-    fn collect(shape: &egui::Shape, out: &mut Vec<(String, Rect)>) {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(String, Rect)>, circles: &mut Vec<(Pos2, f32, Color32)>) {
         match shape {
             egui::Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
-            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out)),
+            egui::Shape::Circle(c) if c.fill != Color32::TRANSPARENT => circles.push((c.center, c.radius, c.fill)),
+            egui::Shape::Vec(v) => v.iter().for_each(|s| collect(s, out, circles)),
             _ => {}
         }
+    }
+
+    #[test]
+    fn about_dot_shown_when_available() {
+        let ctx = egui::Context::default();
+        let mut tab = Tab::Look;
+        let (_, plain) = frame_dot(&ctx, vec![], &mut tab, false);
+        assert!(!plain.iter().any(|c| c.1 == 4.0), "{plain:?}");
+
+        let (texts, dotted) = frame_dot(&ctx, vec![], &mut tab, true);
+        let about = texts.iter().find(|t| t.0 == "About").unwrap().1;
+        let dots: Vec<_> = dotted.iter().filter(|c| c.1 == 4.0 && c.2 == ACCENT).collect();
+        assert_eq!(dots.len(), 1, "{dotted:?}");
+        // Right of the word, on its line.
+        assert!(dots[0].0.x > about.max.x, "{:?} vs {about:?}", dots[0].0);
+        assert!((dots[0].0.y - about.center().y).abs() < 2.0, "{:?} vs {about:?}", dots[0].0);
     }
 
     #[test]

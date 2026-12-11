@@ -5,7 +5,8 @@ use crate::config::{Config, DEFAULT_RAMP};
 use crate::files;
 use crate::monitor::Monitor;
 use crate::scene::SceneKind;
-use crate::update::{self, LinuxInstall, UpdateStatus};
+use crate::update::kind::InstallKind;
+use crate::update::{self, UpdateStatus};
 use egui::{RichText, Slider, TextStyle, Ui};
 use std::path::PathBuf;
 
@@ -72,6 +73,8 @@ impl Platform {
 /// What the Advanced and About pages show besides the settings themselves.
 pub struct PageInfo<'a> {
     pub update: &'a UpdateStatus,
+    /// How this copy was installed; found once at start (it runs dpkg or rpm).
+    pub install: InstallKind,
     /// Why the browser could not be opened for the release page.
     pub open_error: Option<&'a str>,
     /// Bytes used by the video cache and by the log.
@@ -559,7 +562,7 @@ fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
     let mut actions = UiActions::default();
     ui.label(RichText::new("ASCII Glow").size(22.0).strong());
     ui.label("A GPU-rendered ASCII art screensaver for Linux and Windows.");
-    update_section(ui, platform, info.update, info.open_error, update::linux_install(&std::env::current_exe().unwrap_or_default()), &mut actions);
+    update_section(ui, platform, info.update, info.open_error, info.install, &mut actions);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         if ui.button("GitHub page").clicked() {
@@ -570,7 +573,7 @@ fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
         }
     });
     // The update section shows this itself while an update is offered.
-    if let (Some(e), false) = (info.open_error, matches!(info.update, UpdateStatus::Available(_))) {
+    if let (Some(e), false) = (info.open_error, matches!(info.update, UpdateStatus::Available(_) | UpdateStatus::NotReady(_))) {
         help(ui, &format!("Could not open the browser: {e}"));
     }
     ui.add_space(12.0);
@@ -586,7 +589,7 @@ fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
     actions
 }
 
-fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_error: Option<&str>, install: LinuxInstall, actions: &mut UiActions) {
+fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_error: Option<&str>, install: InstallKind, actions: &mut UiActions) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.label(format!("Version {}", update::CURRENT));
@@ -607,13 +610,13 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
                     }
                 }
                 Platform::Linux => match install {
-                    LinuxInstall::Package => {
+                    InstallKind::Deb | InstallKind::Rpm | InstallKind::Other | InstallKind::Windows => {
                         help(ui, "Download the new .deb or .rpm from the release page.");
                         if ui.button("Open release page").clicked() {
                             actions.open_release = Some(release.url.clone());
                         }
                     }
-                    LinuxInstall::Source => {
+                    InstallKind::LinuxSource => {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(UPDATE_COMMAND).monospace());
                             actions.copy_update_command = ui.button("Copy").clicked();
@@ -624,6 +627,15 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
                         }
                     }
                 },
+            }
+            if let Some(e) = open_error {
+                help(ui, &format!("Could not open the browser: {e}"));
+            }
+        }
+        UpdateStatus::NotReady(release) => {
+            ui.label(format!("Version {} is out, the download for this system is not ready yet.", release.version));
+            if ui.button("Open release page").clicked() {
+                actions.open_release = Some(release.url.clone());
             }
             if let Some(e) = open_error {
                 help(ui, &format!("Could not open the browser: {e}"));
@@ -750,7 +762,8 @@ mod tests {
             ..Default::default()
         };
         let mut out = ctx.run_ui(input, |ui| {
-            let info = PageInfo { update, open_error, sizes: (217 * 1024 * 1024, 4096), file_error };
+            let install = if platform == Platform::Windows { InstallKind::Windows } else { InstallKind::LinuxSource };
+            let info = PageInfo { update, install, open_error, sizes: (217 * 1024 * 1024, 4096), file_error };
             page(ui, tab, c, monitors, platform, &info);
         });
         out.textures_delta.clear();
@@ -784,7 +797,7 @@ mod tests {
         for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced, Tab::About] {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 egui::CentralPanel::default_margins().show(ui, |ui| {
-                    page(ui, tab, &mut c, &mons, Platform::Linux, &PageInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None });
+                    page(ui, tab, &mut c, &mons, Platform::Linux, &PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None });
                 });
             });
             out.textures_delta.clear();
@@ -844,7 +857,7 @@ mod tests {
     }
 
     fn look_texts(c: &mut Config, open: bool) -> Vec<String> {
-        let info = PageInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None };
+        let info = PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None };
         draw_ui(open.then(colour_popup_id), |ui| {
             page(ui, Tab::Look, c, &Ok(vec![]), Platform::Linux, &info);
         })
@@ -957,7 +970,7 @@ mod tests {
     #[test]
     fn screensaver_tab_has_no_missing_glyphs() {
         let mut c = Config::default();
-        let info = PageInfo { update: &UpdateStatus::Idle, open_error: None, sizes: (0, 0), file_error: None };
+        let info = PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None };
         for platform in [Platform::Linux, Platform::Windows] {
             draw_ui(None, |ui| {
                 page(ui, Tab::Screensaver, &mut c, &Ok(vec![]), platform, &info);
@@ -1185,16 +1198,19 @@ mod tests {
     }
 
     /// Draws only the update section for the given Linux install kind.
-    fn update_texts(install: LinuxInstall) -> Vec<String> {
+    fn update_texts(install: InstallKind) -> Vec<String> {
+        update_texts_for(install, &release())
+    }
+
+    fn update_texts_for(install: InstallKind, status: &UpdateStatus) -> Vec<String> {
         let ctx = egui::Context::default();
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0))),
             ..Default::default()
         };
         let mut actions = UiActions::default();
-        let status = release();
         let mut out = ctx.run_ui(input, |ui| {
-            update_section(ui, Platform::Linux, &status, None, install, &mut actions);
+            update_section(ui, Platform::Linux, status, None, install, &mut actions);
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
@@ -1206,18 +1222,37 @@ mod tests {
 
     #[test]
     fn package_update_points_to_the_release_page() {
-        let texts = update_texts(LinuxInstall::Package);
-        let has = |s: &str| texts.iter().any(|t| t == s);
-        assert!(has("Download the new .deb or .rpm from the release page."), "{texts:?}");
-        assert!(has("Open release page"), "{texts:?}");
-        assert!(!has("git pull && ./install.sh"), "{texts:?}");
-        assert!(!has("Copy"), "{texts:?}");
-        let source = update_texts(LinuxInstall::Source);
+        for kind in [InstallKind::Deb, InstallKind::Rpm, InstallKind::Other] {
+            let texts = update_texts(kind);
+            let has = |s: &str| texts.iter().any(|t| t == s);
+            assert!(has("Download the new .deb or .rpm from the release page."), "{kind:?} {texts:?}");
+            assert!(has("Open release page"), "{kind:?} {texts:?}");
+            assert!(!has("git pull && ./install.sh"), "{kind:?} {texts:?}");
+            assert!(!has("Copy"), "{kind:?} {texts:?}");
+        }
+        let source = update_texts(InstallKind::LinuxSource);
         assert!(source.iter().any(|t| t == "git pull && ./install.sh"), "{source:?}");
         assert!(!source.iter().any(|t| t == "Open release page"), "{source:?}");
         // Only one notes button here; the About tab's own button is "All releases".
         assert!(source.iter().any(|t| t == "Notes for this version"), "{source:?}");
         assert!(!source.iter().any(|t| t == "Release notes" || t == "All releases"), "{source:?}");
+    }
+
+    #[test]
+    fn pressed_not_ready_message() {
+        let status = UpdateStatus::NotReady(Release { version: "9.9.9".into(), url: "u".into(), assets: vec![] });
+        let want = "Version 9.9.9 is out, the download for this system is not ready yet.";
+        for platform in [Platform::Linux, Platform::Windows] {
+            let texts = about_texts(platform, &status);
+            assert!(texts.iter().any(|t| t == want), "{platform:?} {texts:?}");
+            assert!(texts.iter().any(|t| t == "Open release page"), "{platform:?} {texts:?}");
+            assert!(!texts.iter().any(|t| t == "Open download page" || t == "Copy" || t == "Version 9.9.9 is out."), "{texts:?}");
+        }
+        let deb = update_texts_for(InstallKind::Deb, &status);
+        assert!(deb.iter().any(|t| t == want), "{deb:?}");
+        // A failed browser open shows once, in the section.
+        let err = about_texts_err(Platform::Linux, &status, Some("x"));
+        assert_eq!(err.iter().filter(|t| t.as_str() == "Could not open the browser: x").count(), 1, "{err:?}");
     }
 
     #[test]

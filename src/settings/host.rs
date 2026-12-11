@@ -90,6 +90,10 @@ struct Host {
     sizes_at: Option<Instant>,
     /// A running update check; sends its result once.
     update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
+    /// The running check is the silent one started on open, not a pressed one.
+    update_auto: bool,
+    /// How this copy was installed; found once at start because it runs dpkg or rpm.
+    install: crate::update::kind::InstallKind,
     egui_ctx: egui::Context,
     /// The page shown in the settings column.
     tab: ui::Tab,
@@ -169,6 +173,8 @@ pub fn run(path: PathBuf) {
         sizes: (0, 0),
         sizes_at: None,
         update_rx: None,
+        update_auto: false,
+        install: crate::update::kind::install_kind(),
         egui_ctx,
         tab: ui::Tab::default(),
         gfx: None,
@@ -191,10 +197,22 @@ pub fn run(path: PathBuf) {
         instances: Vec::new(),
     };
     host.request_prepare();
+    // Silent check on open: its result is shown only as a dot when an update is ready.
+    host.update_rx = Some(spawn_check());
+    host.update_auto = true;
     let event_loop = EventLoop::new().expect("event loop");
     if let Err(e) = event_loop.run_app(&mut host) {
         eprintln!("event loop error: {e}");
     }
+}
+
+/// Runs the update check on its own thread (curl blocks, and the preview keeps playing).
+fn spawn_check() -> std::sync::mpsc::Receiver<Result<crate::update::Release, String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(crate::update::check());
+    });
+    rx
 }
 
 /// The config with values the system keeps itself: on Windows the
@@ -486,7 +504,8 @@ impl Host {
             }
             ui.label(egui::RichText::new("Press Esc or click to leave fullscreen.").small().weak());
         });
-        egui::Panel::left("tabs").exact_size(220.0).resizable(false).show(root, |ui| sidebar::sidebar(ui, &mut self.tab));
+        let dot = matches!(self.update, crate::update::UpdateStatus::Available(_));
+        egui::Panel::left("tabs").exact_size(220.0).resizable(false).show(root, |ui| sidebar::sidebar(ui, &mut self.tab, dot));
         egui::CentralPanel::default_margins().show(root, |ui| {
             if let Some(e) = &self.load_error {
                 ui.colored_label(
@@ -502,7 +521,7 @@ impl Host {
                 self.sizes = (crate::files::dir_size(&config::prepared_dir()), crate::files::file_size(&config::log_file()));
                 self.sizes_at = Some(Instant::now());
             }
-            let info = ui::PageInfo { update: &self.update, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref() };
+            let info = ui::PageInfo { update: &self.update, install: self.install, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref() };
             let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &info)).inner;
             if actions.clear_cache {
                 self.file_error = crate::files::clear_prepared(&config::prepared_dir()).err().map(|e| format!("Could not clear the cache: {e}"));
@@ -539,25 +558,34 @@ impl Host {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
             }
-            if actions.check_updates && self.update_rx.is_none() {
-                // Own thread: curl blocks, and the preview keeps playing.
-                let (tx, rx) = std::sync::mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(crate::update::check());
-                });
-                self.update_rx = Some(rx);
+            if actions.check_updates {
+                if self.update_rx.is_none() {
+                    self.update_rx = Some(spawn_check());
+                }
+                // A check already running (the silent one on open) now answers the press.
+                self.update_auto = false;
                 self.update = crate::update::UpdateStatus::Checking;
                 self.open_error = None;
             }
             if let Some(rx) = &self.update_rx {
+                let target = crate::update::kind::target_for(self.install);
                 match rx.try_recv() {
                     Ok(result) => {
-                        self.update = crate::update::status_from(result, crate::update::CURRENT);
+                        self.update = if self.update_auto {
+                            crate::update::status_from_auto(result, crate::update::CURRENT, target)
+                        } else {
+                            crate::update::status_from(result, crate::update::CURRENT, target)
+                        };
                         self.update_rx = None;
                         ui.ctx().request_repaint();
                     }
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        self.update = crate::update::UpdateStatus::Failed("the check stopped unexpectedly".into());
+                        // A silent check that stopped says nothing.
+                        self.update = if self.update_auto {
+                            crate::update::UpdateStatus::Idle
+                        } else {
+                            crate::update::UpdateStatus::Failed("the check stopped unexpectedly".into())
+                        };
                         self.update_rx = None;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
