@@ -67,13 +67,13 @@ fn wait_for_marker(child: &mut Child, marker: &Path) -> Result<(), String> {
         if marker.exists() {
             return Ok(());
         }
-        if let Ok(Some(_)) = child.try_wait() {
+        if let Ok(Some(status)) = child.try_wait() {
             // It may have written the marker just before it ended.
-            return if marker.exists() { Ok(()) } else { Err(finish::BLOCKED.to_string()) };
+            return if marker.exists() { Ok(()) } else { Err(finish::no_marker_message(finish::NoMarker::Exited(status.code()))) };
         }
         if Instant::now() >= end {
             let _ = child.kill();
-            return Err(finish::BLOCKED.to_string());
+            return Err(finish::no_marker_message(finish::NoMarker::TimedOut));
         }
         std::thread::sleep(Duration::from_millis(100));
     }

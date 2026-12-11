@@ -31,6 +31,28 @@ pub fn spawn_failure(e: &io::Error) -> String {
     if is_blocked(e) { BLOCKED.to_string() } else { format!("could not start the new version: {e}") }
 }
 
+/// Why a started new version never wrote its marker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NoMarker {
+    /// It ended on its own, with this exit code (None when it has none).
+    Exited(Option<i32>),
+    /// It was still there after the wait.
+    TimedOut,
+}
+
+/// The text for a new version that started but did not say it was running. Smart App
+/// Control is named only for an exit code Windows uses when it blocks a program.
+pub fn no_marker_message(why: NoMarker) -> String {
+    match why {
+        NoMarker::TimedOut => "The new version did not start in time.".to_string(),
+        NoMarker::Exited(Some(code)) if matches!(code, 5 | 1260 | 4551) => {
+            format!("The new version closed right away (exit code {code}). {BLOCKED}")
+        }
+        NoMarker::Exited(Some(code)) => format!("The new version closed right away (exit code {code})."),
+        NoMarker::Exited(None) => "The new version closed right away.".to_string(),
+    }
+}
+
 /// Of the folders in `update\`, the ones to delete: all but the newest version.
 /// Names that are not versions are junk and go too.
 pub fn old_work_folders(names: &[String]) -> Vec<String> {
@@ -89,6 +111,20 @@ mod tests {
         assert_eq!(spawn_failure(&io::Error::from_raw_os_error(4551)), BLOCKED);
         assert!(spawn_failure(&io::Error::other("boom")).ends_with("boom"));
         assert!(!spawn_failure(&io::Error::other("boom")).contains("Smart App Control"));
+    }
+
+    #[test]
+    fn no_marker_messages() {
+        assert_eq!(no_marker_message(NoMarker::TimedOut), "The new version did not start in time.");
+        assert_eq!(no_marker_message(NoMarker::Exited(Some(1))), "The new version closed right away (exit code 1).");
+        assert_eq!(no_marker_message(NoMarker::Exited(None)), "The new version closed right away.");
+        for code in [5, 1260, 4551] {
+            let m = no_marker_message(NoMarker::Exited(Some(code)));
+            assert!(m.starts_with(&format!("The new version closed right away (exit code {code}).")), "{m}");
+            assert!(m.ends_with(BLOCKED), "{m}");
+        }
+        assert!(!no_marker_message(NoMarker::TimedOut).contains("Smart App Control"));
+        assert!(!no_marker_message(NoMarker::Exited(Some(1))).contains("Smart App Control"));
     }
 
     #[test]
