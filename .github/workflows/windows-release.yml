@@ -66,12 +66,19 @@ jobs:
           "asciiglow.scr signature: $sig"
           if ($env:SIGN -eq 'true' -and $sig -ne 'Valid') { throw "signing did not produce a valid signature" }
           Compress-Archive -Path dist/* -DestinationPath asciiglow-windows.zip
+          # sha256sum format ("<hex>  <name>"), lowercase, LF, no BOM: the in-app updater reads it.
+          $hash = (Get-FileHash -Algorithm SHA256 asciiglow-windows.zip).Hash.ToLower()
+          [IO.File]::WriteAllText("$PWD/asciiglow-windows.zip.sha256", "$hash  asciiglow-windows.zip`n", (New-Object Text.UTF8Encoding($false)))
       - uses: actions/upload-artifact@v7
         with:
           name: asciiglow-windows
-          path: asciiglow-windows.zip
+          path: |
+            asciiglow-windows.zip
+            asciiglow-windows.zip.sha256
       - name: Attach to release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
-          files: asciiglow-windows.zip
+          files: |
+            asciiglow-windows.zip
+            asciiglow-windows.zip.sha256

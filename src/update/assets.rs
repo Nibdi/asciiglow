@@ -189,6 +189,16 @@ mod tests {
     }
 
     #[test]
+    fn sha_file_from_real_sha256sum_output() {
+        // tests/fixtures/sample.deb.sha256 is the real `sha256sum` output, made inside the file's folder.
+        let text = include_str!("../../tests/fixtures/sample.deb.sha256");
+        let got = parse_sha256_file(text, "asciiglow_0.6.0-1_amd64.deb").unwrap();
+        let want = "475d65507f401b02b5eacc40b17b17405cbbb76c54afd7dbfd974fc19beaa935";
+        let hex: String = got.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, want);
+    }
+
+    #[test]
     fn sha256_of_known_bytes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("abc.txt");
