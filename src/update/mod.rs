@@ -1,13 +1,15 @@
 //! Checks GitHub for a newer release of the app. The check runs curl, so no
 //! HTTP client crate is needed; the answer is parsed with serde_json.
 
+use std::path::Path;
 use std::process::Command;
+use std::sync::mpsc;
 
 use assets::Target;
+use kind::InstallKind;
 
-// The updater tasks that follow use all of this; until then parts are unused.
-#[allow(dead_code)]
 pub mod assets;
+pub mod download;
 pub mod kind;
 
 /// Release links must point into this repo before they are opened in a browser.
@@ -83,6 +85,87 @@ pub enum UpdateStatus {
     /// A newer release, but its download for this system is missing.
     NotReady(Release),
     Failed(String),
+    /// The user pressed Update and is being asked to confirm.
+    Confirm(Release),
+    Downloading(Release),
+    Installing(Release),
+    /// Downloading or installing did not work; the release page stays one click away.
+    UpdateFailed(Release, String),
+}
+
+impl UpdateStatus {
+    /// An update is being asked about, downloaded or installed: no new check or update may start.
+    pub fn is_busy(&self) -> bool {
+        matches!(self, UpdateStatus::Confirm(_) | UpdateStatus::Downloading(_) | UpdateStatus::Installing(_))
+    }
+}
+
+/// How an install ended when it did not fail.
+// The per-platform installers that come next construct these; until then `install` only fails.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InstallOutcome {
+    /// The new version was installed and starts by itself; this process should exit.
+    Relaunching,
+    /// The user cancelled (for example the password dialog); nothing changed.
+    Cancelled,
+}
+
+/// What the update thread reports while it runs.
+#[derive(Debug, PartialEq)]
+pub enum UpdateProgress {
+    /// The download is done and checked; the install runs now.
+    Installing,
+    Done(InstallOutcome),
+    Failed(String),
+}
+
+/// The status after the update thread reported `p`. Only a running update moves.
+pub fn progress_status(status: &UpdateStatus, p: UpdateProgress) -> UpdateStatus {
+    let release = match status {
+        UpdateStatus::Downloading(r) | UpdateStatus::Installing(r) => r.clone(),
+        _ => return status.clone(),
+    };
+    match p {
+        UpdateProgress::Installing => UpdateStatus::Installing(release),
+        UpdateProgress::Done(InstallOutcome::Cancelled) => UpdateStatus::Available(release),
+        UpdateProgress::Done(InstallOutcome::Relaunching) => status.clone(),
+        UpdateProgress::Failed(reason) => UpdateStatus::UpdateFailed(release, reason),
+    }
+}
+
+/// Installs the downloaded `file` for this kind of copy. Filled in per platform later.
+pub fn install(_kind: InstallKind, _file: &Path, _release: &Release) -> Result<InstallOutcome, String> {
+    Err("not built yet".into())
+}
+
+/// Downloads, checks and installs `release`, telling `report` when the install starts.
+pub fn run_update(kind: InstallKind, release: &Release, report: &mut dyn FnMut(UpdateProgress)) -> Result<InstallOutcome, String> {
+    let target = kind::target_for(kind).ok_or("this copy cannot update itself")?;
+    let (file, sha) = assets::pick(release, target).ok_or("the download for this system is not ready yet")?;
+    // The version becomes a folder name: plain digits only.
+    if parse_version(&release.version).is_none() {
+        return Err("unexpected version from GitHub".into());
+    }
+    let dir = download::work_dir(&release.version);
+    let path = download::download_verified(&file, &sha, &dir)?;
+    report(UpdateProgress::Installing);
+    install(kind, &path, release)
+}
+
+/// Runs the whole update on its own thread; the receiver gets the progress and the result.
+pub fn spawn_update(kind: InstallKind, release: Release) -> mpsc::Receiver<UpdateProgress> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = run_update(kind, &release, &mut |p| {
+            let _ = tx.send(p);
+        });
+        let _ = tx.send(match result {
+            Ok(outcome) => UpdateProgress::Done(outcome),
+            Err(reason) => UpdateProgress::Failed(reason),
+        });
+    });
+    rx
 }
 
 /// Turns a pressed check's result into the status shown in settings. With a
@@ -118,16 +201,23 @@ fn curl_failure(stderr: &str) -> String {
     }
 }
 
-/// Asks GitHub for the latest release. Blocks until curl finishes (a few seconds at most).
-pub fn check() -> Result<Release, String> {
-    let mut cmd = Command::new("curl");
+/// A curl command that opens no console window on Windows.
+pub fn curl() -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new("curl");
         // CREATE_NO_WINDOW: no console window flashes up.
         cmd.creation_flags(0x0800_0000);
+        cmd
     }
-    let output = cmd
+    #[cfg(not(windows))]
+    Command::new("curl")
+}
+
+/// Asks GitHub for the latest release. Blocks until curl finishes (a few seconds at most).
+pub fn check() -> Result<Release, String> {
+    let output = curl()
         .args([
             "-sS",
             "-L",
@@ -272,5 +362,40 @@ mod tests {
         let release = parse_latest(json).unwrap();
         assert_eq!(release.assets.len(), 1);
         assert_eq!(release.assets[0].name, "asciiglow-windows.zip.sha256");
+    }
+    #[test]
+    fn progress_moves_the_status() {
+        let r = release_with("0.3.0", &WINDOWS_ASSETS);
+        let down = UpdateStatus::Downloading(r.clone());
+        assert!(down.is_busy());
+        assert!(UpdateStatus::Confirm(r.clone()).is_busy());
+        assert!(UpdateStatus::Installing(r.clone()).is_busy());
+        assert!(!UpdateStatus::Available(r.clone()).is_busy());
+        assert!(!UpdateStatus::UpdateFailed(r.clone(), "x".into()).is_busy());
+        assert_eq!(progress_status(&down, UpdateProgress::Installing), UpdateStatus::Installing(r.clone()));
+        let inst = UpdateStatus::Installing(r.clone());
+        assert_eq!(
+            progress_status(&inst, UpdateProgress::Done(InstallOutcome::Cancelled)),
+            UpdateStatus::Available(r.clone())
+        );
+        // Relaunching leaves the status as it is; the host exits.
+        assert_eq!(progress_status(&inst, UpdateProgress::Done(InstallOutcome::Relaunching)), inst);
+        assert_eq!(
+            progress_status(&inst, UpdateProgress::Failed("boom".into())),
+            UpdateStatus::UpdateFailed(r.clone(), "boom".into())
+        );
+        // Not in an update: nothing to move.
+        assert_eq!(progress_status(&UpdateStatus::Idle, UpdateProgress::Installing), UpdateStatus::Idle);
+    }
+
+    #[test]
+    fn update_refuses_what_it_cannot_install() {
+        let r = release_with("0.3.0", &[]);
+        assert!(run_update(kind::InstallKind::LinuxSource, &r, &mut |_| {}).is_err());
+        // Assets missing for this system.
+        assert!(run_update(kind::InstallKind::Windows, &r, &mut |_| {}).is_err());
+        // A version that is not plain digits must not reach a folder name.
+        let bad = release_with("../x", &WINDOWS_ASSETS);
+        assert!(run_update(kind::InstallKind::Windows, &bad, &mut |_| {}).is_err());
     }
 }

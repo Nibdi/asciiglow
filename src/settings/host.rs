@@ -90,6 +90,10 @@ struct Host {
     sizes_at: Option<Instant>,
     /// A running update check; sends its result once.
     update_rx: Option<std::sync::mpsc::Receiver<Result<crate::update::Release, String>>>,
+    /// A running download and install; sends its progress.
+    update_job: Option<std::sync::mpsc::Receiver<crate::update::UpdateProgress>>,
+    /// The new version is installed and starting: leave the event loop.
+    exit_requested: bool,
     /// The running check is the silent one started on open, not a pressed one.
     update_auto: bool,
     /// How this copy was installed; found once at start because it runs dpkg or rpm.
@@ -173,6 +177,8 @@ pub fn run(path: PathBuf) {
         sizes: (0, 0),
         sizes_at: None,
         update_rx: None,
+        update_job: None,
+        exit_requested: false,
         update_auto: false,
         install: crate::update::kind::install_kind(),
         egui_ctx,
@@ -232,6 +238,65 @@ fn unsaved(a: &Config, b: &Config) -> bool {
 }
 
 impl Host {
+    /// Writes the edited settings. False when it failed (the reason is shown on the page).
+    fn save(&mut self) -> bool {
+        match config::save(&self.path, &self.edited) {
+            Ok(()) => {
+                self.saved = self.edited.clone();
+                self.load_error = None;
+                self.note = crate::platform::after_save(&config::normalized(&self.edited));
+                true
+            }
+            Err(e) => {
+                self.load_error = Some(format!("could not save: {e}"));
+                false
+            }
+        }
+    }
+
+    /// The Update button, the confirm answer, and the progress of a running update.
+    fn update_actions(&mut self, actions: &ui::UiActions) {
+        if actions.start_update {
+            if let crate::update::UpdateStatus::Available(r) = &self.update {
+                self.update = crate::update::UpdateStatus::Confirm(r.clone());
+            }
+        }
+        if let (Some(choice), crate::update::UpdateStatus::Confirm(r)) = (actions.confirm_update, &self.update) {
+            let release = r.clone();
+            let go = match choice {
+                ui::ConfirmChoice::Cancel => false,
+                ui::ConfirmChoice::SaveAndUpdate => self.save(),
+                ui::ConfirmChoice::UpdateWithoutSaving | ui::ConfirmChoice::Update => true,
+            };
+            if go {
+                self.update_job = Some(crate::update::spawn_update(self.install, release.clone()));
+                self.update = crate::update::UpdateStatus::Downloading(release);
+            } else {
+                self.update = crate::update::UpdateStatus::Available(release);
+            }
+            self.open_error = None;
+        }
+        if let Some(rx) = &self.update_job {
+            let progress = match rx.try_recv() {
+                Ok(p) => Some(p),
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(crate::update::UpdateProgress::Failed("the update stopped unexpectedly".into()))
+                }
+            };
+            if let Some(p) = progress {
+                let last = !matches!(p, crate::update::UpdateProgress::Installing);
+                if matches!(p, crate::update::UpdateProgress::Done(crate::update::InstallOutcome::Relaunching)) {
+                    self.exit_requested = true;
+                }
+                self.update = crate::update::progress_status(&self.update, p);
+                if last {
+                    self.update_job = None;
+                }
+            }
+        }
+    }
+
     fn effective(&self) -> Config {
         config::normalized(&self.edited)
     }
@@ -521,7 +586,7 @@ impl Host {
                 self.sizes = (crate::files::dir_size(&config::prepared_dir()), crate::files::file_size(&config::log_file()));
                 self.sizes_at = Some(Instant::now());
             }
-            let info = ui::PageInfo { update: &self.update, install: self.install, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref() };
+            let info = ui::PageInfo { update: &self.update, install: self.install, open_error: self.open_error.as_deref(), sizes: self.sizes, file_error: self.file_error.as_deref(), dirty };
             let actions = egui::ScrollArea::vertical().id_salt(tab.title()).show(ui, |ui| ui::page(ui, tab, &mut self.edited, monitors, platform, &info)).inner;
             if actions.clear_cache {
                 self.file_error = crate::files::clear_prepared(&config::prepared_dir()).err().map(|e| format!("Could not clear the cache: {e}"));
@@ -558,7 +623,7 @@ impl Host {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
             }
-            if actions.check_updates {
+            if actions.check_updates && !self.update.is_busy() {
                 if self.update_rx.is_none() {
                     self.update_rx = Some(spawn_check());
                 }
@@ -570,6 +635,8 @@ impl Host {
             if let Some(rx) = &self.update_rx {
                 let target = crate::update::kind::target_for(self.install);
                 match rx.try_recv() {
+                    // An update has begun meanwhile: the old answer must not replace its status.
+                    Ok(_) | Err(std::sync::mpsc::TryRecvError::Disconnected) if self.update.is_busy() => self.update_rx = None,
                     Ok(result) => {
                         self.update = if self.update_auto {
                             crate::update::status_from_auto(result, crate::update::CURRENT, target)
@@ -591,6 +658,7 @@ impl Host {
                     Err(std::sync::mpsc::TryRecvError::Empty) => {}
                 }
             }
+            self.update_actions(&actions);
             if let Some(url) = &actions.open_release {
                 self.open_error = crate::update::open_url(url).err();
             }
@@ -613,14 +681,9 @@ impl Host {
         });
 
         match action {
-            Some("save") => match config::save(&self.path, &self.edited) {
-                Ok(()) => {
-                    self.saved = self.edited.clone();
-                    self.load_error = None;
-                    self.note = crate::platform::after_save(&config::normalized(&self.edited));
-                }
-                Err(e) => self.load_error = Some(format!("could not save: {e}")),
-            },
+            Some("save") => {
+                self.save();
+            }
             Some("revert") => {
                 if let Ok(c) = config::load_raw(&self.path).map(with_os_values) {
                     self.edited = c.clone();
@@ -818,6 +881,10 @@ impl ApplicationHandler for Host {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if self.exit_requested {
+            el.exit();
+            return;
+        }
         let now = Instant::now();
         let period = Duration::from_secs_f64(1.0 / self.effective().fps_cap.max(1) as f64);
         if now >= self.next_frame {

@@ -81,6 +81,17 @@ pub struct PageInfo<'a> {
     pub sizes: (u64, u64),
     /// Why clearing or opening the cache or log failed.
     pub file_error: Option<&'a str>,
+    /// The edited settings differ from the saved ones.
+    pub dirty: bool,
+}
+
+/// The answer to "Do you want to upgrade?".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ConfirmChoice {
+    SaveAndUpdate,
+    UpdateWithoutSaving,
+    Update,
+    Cancel,
 }
 
 /// Buttons pressed this frame.
@@ -90,6 +101,9 @@ pub struct UiActions {
     pub open_windows_settings: bool,
     pub browse_folder: bool,
     pub check_updates: bool,
+    /// The Update button: ask for confirmation.
+    pub start_update: bool,
+    pub confirm_update: Option<ConfirmChoice>,
     /// A release page to open in the browser.
     pub open_release: Option<String>,
     pub copy_update_command: bool,
@@ -562,7 +576,7 @@ fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
     let mut actions = UiActions::default();
     ui.label(RichText::new("ASCII Glow").size(22.0).strong());
     ui.label("A GPU-rendered ASCII art screensaver for Linux and Windows.");
-    update_section(ui, platform, info.update, info.open_error, info.install, &mut actions);
+    update_section(ui, platform, info.update, info.open_error, info.install, info.dirty, &mut actions);
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         if ui.button("GitHub page").clicked() {
@@ -573,7 +587,7 @@ fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
         }
     });
     // The update section shows this itself while an update is offered.
-    if let (Some(e), false) = (info.open_error, matches!(info.update, UpdateStatus::Available(_) | UpdateStatus::NotReady(_))) {
+    if let (Some(e), false) = (info.open_error, matches!(info.update, UpdateStatus::Available(_) | UpdateStatus::NotReady(_) | UpdateStatus::Confirm(_) | UpdateStatus::UpdateFailed(..))) {
         help(ui, &format!("Could not open the browser: {e}"));
     }
     ui.add_space(12.0);
@@ -589,11 +603,11 @@ fn about(ui: &mut Ui, platform: Platform, info: &PageInfo) -> UiActions {
     actions
 }
 
-fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_error: Option<&str>, install: InstallKind, actions: &mut UiActions) {
+fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_error: Option<&str>, install: InstallKind, dirty: bool, actions: &mut UiActions) {
     ui.add_space(12.0);
     ui.horizontal(|ui| {
         ui.label(format!("Version {}", update::CURRENT));
-        let idle = !matches!(status, UpdateStatus::Checking);
+        let idle = !matches!(status, UpdateStatus::Checking) && !status.is_busy();
         actions.check_updates = ui.add_enabled(idle, egui::Button::new("Check for updates")).clicked();
     });
     match status {
@@ -603,7 +617,11 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
         UpdateStatus::Failed(reason) => help(ui, &format!("Could not check for updates: {reason}")),
         UpdateStatus::Available(release) => {
             ui.label(format!("Version {} is out.", release.version));
+            let self_updating = matches!(install, InstallKind::Windows | InstallKind::Deb | InstallKind::Rpm);
             match platform {
+                _ if self_updating => {
+                    actions.start_update = ui.button("Update").clicked();
+                }
                 Platform::Windows => {
                     if ui.button("Open download page").clicked() {
                         actions.open_release = Some(release.url.clone());
@@ -627,6 +645,49 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
                         }
                     }
                 },
+            }
+            if let Some(e) = open_error {
+                help(ui, &format!("Could not open the browser: {e}"));
+            }
+        }
+        UpdateStatus::Confirm(release) => {
+            ui.label(format!("Do you want to upgrade to version {}?", release.version));
+            if dirty {
+                help(ui, "You have unsaved changes.");
+            }
+            ui.horizontal_wrapped(|ui| {
+                if dirty {
+                    if ui.button("Save and update").clicked() {
+                        actions.confirm_update = Some(ConfirmChoice::SaveAndUpdate);
+                    }
+                    if ui.button("Update without saving").clicked() {
+                        actions.confirm_update = Some(ConfirmChoice::UpdateWithoutSaving);
+                    }
+                    if ui.button("Cancel").clicked() {
+                        actions.confirm_update = Some(ConfirmChoice::Cancel);
+                    }
+                } else {
+                    if ui.button("Yes").clicked() {
+                        actions.confirm_update = Some(ConfirmChoice::Update);
+                    }
+                    if ui.button("No").clicked() {
+                        actions.confirm_update = Some(ConfirmChoice::Cancel);
+                    }
+                }
+                if ui.button("Release notes").clicked() {
+                    actions.open_release = Some(release.url.clone());
+                }
+            });
+            if let Some(e) = open_error {
+                help(ui, &format!("Could not open the browser: {e}"));
+            }
+        }
+        UpdateStatus::Downloading(_) => help(ui, "Downloading..."),
+        UpdateStatus::Installing(_) => help(ui, "Installing..."),
+        UpdateStatus::UpdateFailed(release, reason) => {
+            help(ui, &format!("Could not update: {reason}"));
+            if ui.button("Open release page").clicked() {
+                actions.open_release = Some(release.url.clone());
             }
             if let Some(e) = open_error {
                 help(ui, &format!("Could not open the browser: {e}"));
@@ -763,7 +824,7 @@ mod tests {
         };
         let mut out = ctx.run_ui(input, |ui| {
             let install = if platform == Platform::Windows { InstallKind::Windows } else { InstallKind::LinuxSource };
-            let info = PageInfo { update, install, open_error, sizes: (217 * 1024 * 1024, 4096), file_error };
+            let info = PageInfo { update, install, open_error, sizes: (217 * 1024 * 1024, 4096), file_error, dirty: false };
             page(ui, tab, c, monitors, platform, &info);
         });
         out.textures_delta.clear();
@@ -797,7 +858,7 @@ mod tests {
         for tab in [Tab::Look, Tab::Motion, Tab::Framing, Tab::Advanced, Tab::About] {
             let mut out = ctx.run_ui(input.clone(), |ui| {
                 egui::CentralPanel::default_margins().show(ui, |ui| {
-                    page(ui, tab, &mut c, &mons, Platform::Linux, &PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None });
+                    page(ui, tab, &mut c, &mons, Platform::Linux, &PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None, dirty: false });
                 });
             });
             out.textures_delta.clear();
@@ -857,7 +918,7 @@ mod tests {
     }
 
     fn look_texts(c: &mut Config, open: bool) -> Vec<String> {
-        let info = PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None };
+        let info = PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None, dirty: false };
         draw_ui(open.then(colour_popup_id), |ui| {
             page(ui, Tab::Look, c, &Ok(vec![]), Platform::Linux, &info);
         })
@@ -970,7 +1031,7 @@ mod tests {
     #[test]
     fn screensaver_tab_has_no_missing_glyphs() {
         let mut c = Config::default();
-        let info = PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None };
+        let info = PageInfo { update: &UpdateStatus::Idle, install: InstallKind::Other, open_error: None, sizes: (0, 0), file_error: None, dirty: false };
         for platform in [Platform::Linux, Platform::Windows] {
             draw_ui(None, |ui| {
                 page(ui, Tab::Screensaver, &mut c, &Ok(vec![]), platform, &info);
@@ -1192,7 +1253,13 @@ mod tests {
 
         let windows = about_texts(Platform::Windows, &status);
         assert!(has(&windows, "Version 9.9.9 is out."), "{windows:?}");
-        assert!(has(&windows, "Open download page"));
+        // An installed Windows copy updates itself.
+        assert!(has(&windows, "Update"), "{windows:?}");
+        assert!(!has(&windows, "Open download page"));
+        // One that was only unpacked still goes to the download page.
+        let unpacked = section(Platform::Windows, InstallKind::Other, &status, false, None).texts;
+        assert!(has(&unpacked, "Open download page"), "{unpacked:?}");
+        assert!(!has(&unpacked, "Update"), "{unpacked:?}");
         assert!(!has(&windows, "git pull && ./install.sh"));
         assert!(!has(&windows, "Copy"));
     }
@@ -1210,7 +1277,7 @@ mod tests {
         };
         let mut actions = UiActions::default();
         let mut out = ctx.run_ui(input, |ui| {
-            update_section(ui, Platform::Linux, status, None, install, &mut actions);
+            update_section(ui, Platform::Linux, status, None, install, false, &mut actions);
         });
         out.textures_delta.clear();
         let mut texts = Vec::new();
@@ -1222,14 +1289,13 @@ mod tests {
 
     #[test]
     fn package_update_points_to_the_release_page() {
-        for kind in [InstallKind::Deb, InstallKind::Rpm, InstallKind::Other] {
-            let texts = update_texts(kind);
-            let has = |s: &str| texts.iter().any(|t| t == s);
-            assert!(has("Download the new .deb or .rpm from the release page."), "{kind:?} {texts:?}");
-            assert!(has("Open release page"), "{kind:?} {texts:?}");
-            assert!(!has("git pull && ./install.sh"), "{kind:?} {texts:?}");
-            assert!(!has("Copy"), "{kind:?} {texts:?}");
-        }
+        let kind = InstallKind::Other;
+        let texts = update_texts(kind);
+        let has = |s: &str| texts.iter().any(|t| t == s);
+        assert!(has("Download the new .deb or .rpm from the release page."), "{kind:?} {texts:?}");
+        assert!(has("Open release page"), "{kind:?} {texts:?}");
+        assert!(!has("git pull && ./install.sh"), "{kind:?} {texts:?}");
+        assert!(!has("Copy"), "{kind:?} {texts:?}");
         let source = update_texts(InstallKind::LinuxSource);
         assert!(source.iter().any(|t| t == "git pull && ./install.sh"), "{source:?}");
         assert!(!source.iter().any(|t| t == "Open release page"), "{source:?}");
@@ -1264,7 +1330,7 @@ mod tests {
         assert!(has(&linux, "Copy"));
         let windows = about_texts_err(Platform::Windows, &release(), Some("x"));
         assert!(has(&windows, "Could not open the browser: x"), "{windows:?}");
-        assert!(has(&windows, "Open download page"));
+        assert!(has(&windows, "Update"));
         let none = about_texts_err(Platform::Linux, &release(), None);
         assert!(!none.iter().any(|t| t.contains("Could not open")), "{none:?}");
     }
@@ -1330,5 +1396,140 @@ mod tests {
         let light = egui::RawInput { system_theme: Some(egui::Theme::Light), ..Default::default() };
         ctx.run_ui(light, |_| {}).textures_delta.clear();
         assert!(ctx.global_style().visuals.dark_mode);
+    }
+
+    /// What one drawing of the update section showed, and what a click on `click` did.
+    struct Section {
+        texts: Vec<String>,
+        check: bool,
+        start: bool,
+        confirm: Option<ConfirmChoice>,
+        open: Option<String>,
+    }
+
+    fn section(platform: Platform, install: InstallKind, status: &UpdateStatus, dirty: bool, click: Option<&str>) -> Section {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 6000.0));
+        let mut out = Section { texts: Vec::new(), check: false, start: false, confirm: None, open: None };
+        let frame = |events: Vec<egui::Event>, first: bool, out: &mut Section| -> Option<egui::Pos2> {
+            let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
+            let mut actions = UiActions::default();
+            let mut full = ctx.run_ui(input, |ui| update_section(ui, platform, status, None, install, dirty, &mut actions));
+            full.textures_delta.clear();
+            let mut texts = Vec::new();
+            let mut found = None;
+            for s in &full.shapes {
+                collect(&s.shape, &mut texts);
+                if let (Some(label), egui::Shape::Text(t)) = (click, &s.shape) {
+                    if t.galley.text() == label && found.is_none() {
+                        found = Some(s.shape.visual_bounding_rect().center());
+                    }
+                }
+            }
+            if first {
+                out.texts = texts;
+            }
+            out.check |= actions.check_updates;
+            out.start |= actions.start_update;
+            out.confirm = out.confirm.or(actions.confirm_update);
+            out.open = out.open.take().or(actions.open_release);
+            found
+        };
+        let pos = frame(vec![], true, &mut out);
+        if let Some(pos) = pos {
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+            frame(vec![egui::Event::PointerMoved(pos)], false, &mut out);
+            frame(vec![button(true)], false, &mut out);
+            frame(vec![button(false)], false, &mut out);
+        }
+        out
+    }
+
+    fn rel() -> Release {
+        Release { version: "9.9.9".into(), url: "u".into(), assets: vec![] }
+    }
+
+    #[test]
+    fn the_click_helper_presses_enabled_buttons() {
+        let s = section(Platform::Linux, InstallKind::Windows, &UpdateStatus::Latest, false, Some("Check for updates"));
+        assert!(s.check);
+        let s = section(Platform::Linux, InstallKind::Windows, &UpdateStatus::Latest, false, None);
+        assert!(!s.check);
+    }
+
+    #[test]
+    fn update_button_only_for_installed_copies() {
+        let has = |install, platform| section(platform, install, &UpdateStatus::Available(rel()), false, None).texts.iter().any(|t| t == "Update");
+        assert!(has(InstallKind::Windows, Platform::Windows));
+        assert!(has(InstallKind::Deb, Platform::Linux));
+        assert!(has(InstallKind::Rpm, Platform::Linux));
+        assert!(!has(InstallKind::LinuxSource, Platform::Linux));
+        assert!(!has(InstallKind::Other, Platform::Linux));
+        assert!(!has(InstallKind::Other, Platform::Windows));
+        // Other states never offer it.
+        let idle = section(Platform::Linux, InstallKind::Deb, &UpdateStatus::Idle, false, None);
+        assert!(!idle.texts.iter().any(|t| t == "Update"));
+        let s = section(Platform::Linux, InstallKind::Deb, &UpdateStatus::Available(rel()), false, Some("Update"));
+        assert!(s.start);
+        let texts = &s.texts;
+        assert!(texts.iter().any(|t| t == "Version 9.9.9 is out."), "{texts:?}");
+    }
+
+    #[test]
+    fn confirm_text_and_buttons() {
+        let status = UpdateStatus::Confirm(rel());
+        let s = section(Platform::Linux, InstallKind::Deb, &status, false, None);
+        for want in ["Do you want to upgrade to version 9.9.9?", "Yes", "No", "Release notes"] {
+            assert!(s.texts.iter().any(|t| t == want), "missing {want:?} in {:?}", s.texts);
+        }
+        assert!(!s.texts.iter().any(|t| t == "Save and update" || t == "Update without saving"), "{:?}", s.texts);
+        let click = |label| section(Platform::Linux, InstallKind::Deb, &status, false, Some(label));
+        assert_eq!(click("Yes").confirm, Some(ConfirmChoice::Update));
+        assert_eq!(click("No").confirm, Some(ConfirmChoice::Cancel));
+        assert_eq!(click("Release notes").open.as_deref(), Some("u"));
+        assert_eq!(click("Release notes").confirm, None);
+    }
+
+    #[test]
+    fn confirm_with_unsaved_changes() {
+        let status = UpdateStatus::Confirm(rel());
+        let s = section(Platform::Linux, InstallKind::Deb, &status, true, None);
+        for want in ["Do you want to upgrade to version 9.9.9?", "Save and update", "Update without saving", "Cancel", "Release notes"] {
+            assert!(s.texts.iter().any(|t| t == want), "missing {want:?} in {:?}", s.texts);
+        }
+        assert!(!s.texts.iter().any(|t| t == "Yes" || t == "No"), "{:?}", s.texts);
+        let click = |label| section(Platform::Linux, InstallKind::Deb, &status, true, Some(label));
+        assert_eq!(click("Save and update").confirm, Some(ConfirmChoice::SaveAndUpdate));
+        assert_eq!(click("Update without saving").confirm, Some(ConfirmChoice::UpdateWithoutSaving));
+        assert_eq!(click("Cancel").confirm, Some(ConfirmChoice::Cancel));
+    }
+
+    #[test]
+    fn update_button_ignored_while_busy() {
+        for status in [UpdateStatus::Downloading(rel()), UpdateStatus::Installing(rel()), UpdateStatus::Confirm(rel())] {
+            for label in ["Update", "Check for updates"] {
+                let s = section(Platform::Linux, InstallKind::Deb, &status, false, Some(label));
+                assert!(!s.start && !s.check && s.confirm.is_none(), "{status:?} {label}");
+            }
+            // The check button is drawn but disabled.
+            let s = section(Platform::Linux, InstallKind::Deb, &status, false, None);
+            assert!(s.texts.iter().any(|t| t == "Check for updates"));
+            assert!(!s.texts.iter().any(|t| t == "Update"), "{:?}", s.texts);
+        }
+    }
+
+    #[test]
+    fn progress_texts() {
+        let texts = |status| section(Platform::Linux, InstallKind::Deb, &status, false, None).texts;
+        assert!(texts(UpdateStatus::Downloading(rel())).iter().any(|t| t == "Downloading..."));
+        assert!(texts(UpdateStatus::Installing(rel())).iter().any(|t| t == "Installing..."));
+        let failed = texts(UpdateStatus::UpdateFailed(rel(), "x".into()));
+        assert!(failed.iter().any(|t| t == "Could not update: x"), "{failed:?}");
+        assert!(failed.iter().any(|t| t == "Open release page"), "{failed:?}");
+        let s = section(Platform::Linux, InstallKind::Deb, &UpdateStatus::UpdateFailed(rel(), "x".into()), false, Some("Open release page"));
+        assert_eq!(s.open.as_deref(), Some("u"));
+        // After a failure the check button works again.
+        let s = section(Platform::Linux, InstallKind::Deb, &UpdateStatus::UpdateFailed(rel(), "x".into()), false, Some("Check for updates"));
+        assert!(s.check);
     }
 }
