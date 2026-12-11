@@ -54,28 +54,57 @@ pub fn verify_file(path: &Path, expected: &[u8; 32]) -> Result<(), String> {
     }
 }
 
+const NOT_FROM_RELEASES: &str = "the download address is not from the project's releases";
+const BAD_FILE_NAME: &str = "unexpected file name from GitHub";
+
 fn from_releases(asset: &Asset) -> Result<(), String> {
     if asset.url.starts_with(&assets::download_prefix()) {
         Ok(())
     } else {
-        Err("the download address is not from the project's releases".to_string())
+        Err(NOT_FROM_RELEASES.to_string())
     }
+}
+
+/// The checks that come before anything is fetched: both addresses are release
+/// downloads of this project and the file name is a plain name, not a path.
+fn check_assets(asset: &Asset, sha: &Asset) -> Result<(), String> {
+    from_releases(asset)?;
+    from_releases(sha)?;
+    if Path::new(&asset.name).file_name().is_none_or(|n| n != asset.name.as_str()) {
+        return Err(BAD_FILE_NAME.to_string());
+    }
+    Ok(())
+}
+
+/// Only https, also across redirects. A debug build pointed at a local fake release
+/// over plain http (the test setup) is the one exception.
+fn proto_args(prefix: &str) -> &'static [&'static str] {
+    if prefix.starts_with("http://") {
+        &[]
+    } else {
+        &["--proto", "=https", "--proto-redir", "=https"]
+    }
+}
+
+/// The message for a failed fetch: what failed, plus curl's own words when it said any.
+fn fetch_failure(what: &str, stderr: &str) -> String {
+    let detail = stderr.trim();
+    if detail.is_empty() { what.to_string() } else { format!("{what} ({detail})") }
 }
 
 /// Downloads `asset` into `dir` and checks it against `sha`, the text of its `.sha256` file.
 /// Both addresses must be release downloads of this project. Returns the file's path.
 pub fn download_verified(asset: &Asset, sha: &Asset, dir: &Path) -> Result<PathBuf, String> {
-    from_releases(asset)?;
-    from_releases(sha)?;
-    if Path::new(&asset.name).file_name().is_none_or(|n| n != asset.name.as_str()) {
-        return Err("unexpected file name from GitHub".to_string());
-    }
+    check_assets(asset, sha)?;
+    let proto = proto_args(&assets::download_prefix());
     let out = super::curl()
-        .args(["-fsSL", "--max-time", "60", &sha.url])
+        .args(["-fsSL", "--max-time", "60"])
+        .args(proto)
+        .arg(&sha.url)
         .output()
         .map_err(|_| "curl was not found".to_string())?;
     if !out.status.success() {
-        return Err("the checksum file could not be downloaded".to_string());
+        return Err(fetch_failure("the checksum file could not be downloaded", &String::from_utf8_lossy(&out.stderr)));
     }
     let expected = assets::parse_sha256_file(&String::from_utf8_lossy(&out.stdout), &asset.name)?;
 
@@ -83,14 +112,16 @@ pub fn download_verified(asset: &Asset, sha: &Asset, dir: &Path) -> Result<PathB
     let file = dir.join(&asset.name);
     let _ = std::fs::remove_file(&file);
     let status = super::curl()
-        .args(["-fsSL", "--max-time", "300", "-o"])
+        .args(["-fsSL", "--max-time", "300"])
+        .args(proto)
+        .arg("-o")
         .arg(&file)
         .arg(&asset.url)
         .output()
         .map_err(|_| "curl was not found".to_string())?;
     if !status.status.success() {
         let _ = std::fs::remove_file(&file);
-        return Err("the download failed".to_string());
+        return Err(fetch_failure("the download failed", &String::from_utf8_lossy(&status.stderr)));
     }
     verify_file(&file, &expected)?;
     #[cfg(unix)]
@@ -129,27 +160,51 @@ mod tests {
         assert!(file.exists());
     }
 
+    fn asset(name: &str, url: &str) -> Asset {
+        Asset { name: name.into(), url: url.into() }
+    }
+
+    const GOOD: &str = "https://github.com/Nibdi/asciiglow/releases/download/v9.9.9/asciiglow-windows.zip";
+
     #[test]
     fn download_refuses_urls_outside_the_releases() {
         let dir = tempfile::tempdir().unwrap();
-        let asset = |name: &str, url: &str| Asset { name: name.into(), url: url.into() };
-        let good = "https://github.com/Nibdi/asciiglow/releases/download/v9.9.9/asciiglow-windows.zip";
-        for bad in ["file:///etc/passwd", "https://evil.example/asciiglow-windows.zip"] {
-            let r = download_verified(&asset("asciiglow-windows.zip", bad), &asset("asciiglow-windows.zip.sha256", good), dir.path());
-            assert!(r.is_err(), "{bad}");
-            let r = download_verified(&asset("asciiglow-windows.zip", good), &asset("asciiglow-windows.zip.sha256", bad), dir.path());
-            assert!(r.is_err(), "{bad}");
+        for bad in ["file:///etc/passwd", "https://evil.example/asciiglow-windows.zip", "http://github.com/Nibdi/asciiglow/releases/download/x"] {
+            let zip = asset("asciiglow-windows.zip", bad);
+            let sha = asset("asciiglow-windows.zip.sha256", GOOD);
+            assert_eq!(check_assets(&zip, &sha), Err(NOT_FROM_RELEASES.to_string()), "{bad}");
+            assert_eq!(check_assets(&sha, &zip), Err(NOT_FROM_RELEASES.to_string()), "{bad}");
+            // The same guard stands at the top of the download, before any fetch.
+            assert_eq!(download_verified(&zip, &asset("asciiglow-windows.zip.sha256", GOOD), dir.path()), Err(NOT_FROM_RELEASES.to_string()));
         }
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
     fn download_refuses_a_name_that_is_a_path() {
+        for name in ["../x.deb", "sub/x.deb", "..", ""] {
+            let a = asset(name, GOOD);
+            let s = asset("x.sha256", GOOD);
+            assert_eq!(check_assets(&a, &s), Err(BAD_FILE_NAME.to_string()), "{name:?}");
+        }
+        assert_eq!(check_assets(&asset("a.deb", GOOD), &asset("a.deb.sha256", GOOD)), Ok(()));
         let dir = tempfile::tempdir().unwrap();
-        let url = "https://github.com/Nibdi/asciiglow/releases/download/v9.9.9/x";
-        let a = Asset { name: "../x.deb".into(), url: url.into() };
-        let s = Asset { name: "../x.deb.sha256".into(), url: url.into() };
-        assert!(download_verified(&a, &s, dir.path()).is_err());
+        assert_eq!(download_verified(&asset("../x.deb", GOOD), &asset("../x.deb.sha256", GOOD), dir.path()), Err(BAD_FILE_NAME.to_string()));
+    }
+
+    #[test]
+    fn fetch_failures_carry_curls_words() {
+        assert_eq!(fetch_failure("the download failed", ""), "the download failed");
+        assert_eq!(
+            fetch_failure("the download failed", "curl: (22) The requested URL returned error: 404\n"),
+            "the download failed (curl: (22) The requested URL returned error: 404)"
+        );
+    }
+
+    #[test]
+    fn downloads_are_https_only_except_a_local_test_release() {
+        assert_eq!(proto_args("https://github.com/Nibdi/asciiglow/releases/download/"), ["--proto", "=https", "--proto-redir", "=https"]);
+        assert!(proto_args("http://127.0.0.1:8000/").is_empty());
     }
 
     #[test]

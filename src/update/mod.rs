@@ -138,6 +138,9 @@ pub fn progress_status(status: &UpdateStatus, p: UpdateProgress) -> UpdateStatus
 }
 
 /// Installs the downloaded `file` for this kind of copy. Filled in per platform later.
+///
+/// `Ok(Relaunching)` may only be returned once the new process is running: the host
+/// exits right after it, so returning early would leave the user with no window at all.
 pub fn install(_kind: InstallKind, _file: &Path, _release: &Release) -> Result<InstallOutcome, String> {
     Err("not built yet".into())
 }
