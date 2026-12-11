@@ -716,7 +716,7 @@ fn update_section(ui: &mut Ui, platform: Platform, status: &UpdateStatus, open_e
         UpdateStatus::Downloading(_) => help(ui, "Downloading..."),
         UpdateStatus::Installing(_) => help(ui, "Installing..."),
         UpdateStatus::UpdateFailed(release, reason) => {
-            help(ui, &format!("Could not update: {reason}"));
+            help(ui, &update::failure_text(reason));
             if ui.button("Open release page").clicked() {
                 actions.open_release = Some(release.url.clone());
             }
@@ -1628,6 +1628,11 @@ mod tests {
         assert!(failed.iter().any(|t| t == "Open release page"), "{failed:?}");
         let s = section(Platform::Linux, InstallKind::Deb, &UpdateStatus::UpdateFailed(rel(), "x".into()), false, Some("Open release page"));
         assert_eq!(s.open.as_deref(), Some("u"));
+        // An install that worked but could not reopen Settings is not shown as a failure.
+        let text = update::installed_not_reopened("9.9.9");
+        let done = texts(UpdateStatus::UpdateFailed(rel(), text.clone()));
+        assert!(done.iter().any(|t| t == "Updated to version 9.9.9. Close and reopen Settings."), "{done:?}");
+        assert!(!done.iter().any(|t| t.contains("Could not update")), "{done:?}");
         // After a failure the check button works again.
         let s = section(Platform::Linux, InstallKind::Deb, &UpdateStatus::UpdateFailed(rel(), "x".into()), false, Some("Check for updates"));
         assert!(s.check);

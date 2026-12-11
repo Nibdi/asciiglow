@@ -124,6 +124,22 @@ pub enum InstallOutcome {
     Cancelled,
 }
 
+/// Start of the failure text for "installed, but Settings could not be reopened". The
+/// install worked, so the UI shows this text as it is, without "Could not update:".
+const INSTALLED_PREFIX: &str = "Updated to version ";
+
+/// The text for an install that worked while Settings could not be reopened.
+// Only the Linux install reports this.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn installed_not_reopened(version: &str) -> String {
+    format!("{INSTALLED_PREFIX}{version}. Close and reopen Settings.")
+}
+
+/// What Settings shows for a failed update with this `reason`.
+pub fn failure_text(reason: &str) -> String {
+    if reason.starts_with(INSTALLED_PREFIX) { reason.to_string() } else { format!("Could not update: {reason}") }
+}
+
 /// What the update thread reports while it runs.
 #[derive(Debug, PartialEq)]
 pub enum UpdateProgress {
@@ -468,6 +484,14 @@ mod tests {
         assert!(down.is_updating() && inst.is_updating());
         assert!(!UpdateStatus::Confirm(r.clone()).is_updating());
         assert!(!UpdateStatus::Available(r).is_updating());
+    }
+
+    #[test]
+    fn failure_text_is_not_a_failure_when_the_install_worked() {
+        assert_eq!(failure_text("boom"), "Could not update: boom");
+        let kept = installed_not_reopened("0.6.0");
+        assert_eq!(kept, "Updated to version 0.6.0. Close and reopen Settings.");
+        assert_eq!(failure_text(&kept), kept);
     }
 
     #[test]

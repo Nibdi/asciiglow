@@ -225,7 +225,7 @@ pub fn install(kind: InstallKind, file: &Path, release: &Release) -> Result<Inst
     }
     spawn_detached(PACKAGE_BINARY, &["--settings"])
         .map(|()| InstallOutcome::Relaunching)
-        .map_err(|_| format!("Updated to {}. Close and reopen Settings.", release.version))
+        .map_err(|_| super::installed_not_reopened(&release.version))
 }
 
 #[cfg(test)]

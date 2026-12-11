@@ -46,6 +46,15 @@ pub fn download_prefix() -> String {
     DOWNLOAD_PREFIX.to_string()
 }
 
+/// True when `url` starts with `prefix` and nothing after it climbs out of that folder
+/// (`..`, also written `%2e%2e` in any case).
+pub fn url_allowed(url: &str, prefix: &str) -> bool {
+    let Some(rest) = url.strip_prefix(prefix) else {
+        return false;
+    };
+    !rest.to_ascii_lowercase().replace("%2e", ".").contains("..")
+}
+
 /// Reads `assets[]` from the release JSON, dropping any file whose URL does not start with `prefix`
 /// (callers pass `download_prefix()`).
 pub fn parse_assets(value: &serde_json::Value, prefix: &str) -> Vec<Asset> {
@@ -56,7 +65,7 @@ pub fn parse_assets(value: &serde_json::Value, prefix: &str) -> Vec<Asset> {
         .filter_map(|a| {
             let name = a.get("name")?.as_str()?;
             let url = a.get("browser_download_url")?.as_str()?;
-            url.starts_with(prefix)
+            url_allowed(url, prefix)
                 .then(|| Asset { name: name.to_string(), url: url.to_string() })
         })
         .collect()
@@ -188,6 +197,26 @@ mod tests {
         let assets = parse_assets(&value, "https://github.com/Nibdi/asciiglow/releases/download/");
         assert_eq!(assets.len(), 1);
         assert_eq!(assets[0].name, "asciiglow-windows.zip.sha256");
+    }
+
+    #[test]
+    fn urls_that_climb_out_of_the_folder_are_refused() {
+        let prefix = "https://github.com/Nibdi/asciiglow/releases/download/";
+        assert!(url_allowed(&format!("{prefix}v0.6.0/a.deb"), prefix));
+        assert!(url_allowed(&format!("{prefix}v0.6.0/a.b.deb"), prefix));
+        assert!(!url_allowed("https://evil.example/a.deb", prefix));
+        for tail in ["../x", "v0.6.0/../../x", "v0.6.0/%2e%2e/x", "v0.6.0/%2E%2E/x", "v0.6.0/.%2e/x", "v0.6.0/%2e./x", "v0.6.0/a..deb"] {
+            assert!(!url_allowed(&format!("{prefix}{tail}"), prefix), "{tail}");
+        }
+        let json = format!(
+            r#"{{"assets":[
+              {{"name":"a","browser_download_url":"{prefix}v0.6.0/../../../evil/a"}},
+              {{"name":"b","browser_download_url":"{prefix}v0.6.0/%2E%2E/b"}},
+              {{"name":"c","browser_download_url":"{prefix}v0.6.0/c"}}]}}"#
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let names: Vec<_> = parse_assets(&value, prefix).into_iter().map(|a| a.name).collect();
+        assert_eq!(names, ["c"]);
     }
 
     #[test]

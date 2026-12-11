@@ -75,7 +75,7 @@ const NOT_FROM_RELEASES: &str = "the download address is not from the project's 
 const BAD_FILE_NAME: &str = "unexpected file name from GitHub";
 
 fn from_releases(asset: &Asset) -> Result<(), String> {
-    if asset.url.starts_with(&assets::download_prefix()) {
+    if assets::url_allowed(&asset.url, &assets::download_prefix()) {
         Ok(())
     } else {
         Err(NOT_FROM_RELEASES.to_string())
@@ -186,7 +186,10 @@ mod tests {
     #[test]
     fn download_refuses_urls_outside_the_releases() {
         let dir = tempfile::tempdir().unwrap();
-        for bad in ["file:///etc/passwd", "https://evil.example/asciiglow-windows.zip", "http://github.com/Nibdi/asciiglow/releases/download/x"] {
+        for bad in ["file:///etc/passwd", "https://evil.example/asciiglow-windows.zip", "http://github.com/Nibdi/asciiglow/releases/download/x",
+            "https://github.com/Nibdi/asciiglow/releases/download/../../../evil/x",
+            "https://github.com/Nibdi/asciiglow/releases/download/v9.9.9/%2E%2e/x",
+        ] {
             let zip = asset("asciiglow-windows.zip", bad);
             let sha = asset("asciiglow-windows.zip.sha256", GOOD);
             assert_eq!(check_assets(&zip, &sha), Err(NOT_FROM_RELEASES.to_string()), "{bad}");
