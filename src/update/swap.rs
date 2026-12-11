@@ -19,6 +19,10 @@ pub fn stage(new_binary: &Path, dir: &Path) -> io::Result<()> {
     std::fs::OpenOptions::new().write(true).open(&target)?.sync_all()
 }
 
+fn rename_file(from: &Path, to: &Path) -> io::Result<()> {
+    std::fs::rename(from, to)
+}
+
 /// Makes `exe` a hard link to `scr`, or a copy when linking is not possible.
 fn link_or_copy(scr: &Path, exe: &Path) -> io::Result<()> {
     if std::fs::hard_link(scr, exe).is_ok() {
@@ -30,16 +34,25 @@ fn link_or_copy(scr: &Path, exe: &Path) -> io::Result<()> {
 /// Puts the staged binary in place of both names. On failure everything done so far
 /// is undone and the message names the step that failed.
 pub fn swap(dir: &Path) -> Result<(), String> {
-    swap_with(dir, link_or_copy)
+    swap_with(dir, rename_file, link_or_copy)
 }
 
-/// `swap` with the way `asciiglow.exe` is created passed in, so a test can make it fail.
-fn swap_with(dir: &Path, make_exe: impl Fn(&Path, &Path) -> io::Result<()>) -> Result<(), String> {
+/// `swap` with the step that moves `.new` into place and the step that creates
+/// `asciiglow.exe` passed in, so a test can make either fail.
+fn swap_with(
+    dir: &Path,
+    place_new: impl Fn(&Path, &Path) -> io::Result<()>,
+    make_exe: impl Fn(&Path, &Path) -> io::Result<()>,
+) -> Result<(), String> {
     let p = |name: &str| dir.join(name);
     let rename = |from: &str, to: &str| std::fs::rename(p(from), p(to));
 
     if !p(SCR_NEW).exists() {
         return Err(format!("the staged file {SCR_NEW} is missing"));
+    }
+    // Without the installed file the `.old` files may be the only copy: touch nothing.
+    if !p(SCR).exists() {
+        return Err(format!("the installed {SCR} is missing"));
     }
     // Leftovers of an earlier update; a locked one makes the rename below fail instead.
     let _ = std::fs::remove_file(p(SCR_OLD));
@@ -54,7 +67,7 @@ fn swap_with(dir: &Path, make_exe: impl Fn(&Path, &Path) -> io::Result<()>) -> R
         return Err(undo(dir, false, false, msg));
     }
 
-    if let Err(e) = rename(SCR_NEW, SCR) {
+    if let Err(e) = place_new(&p(SCR_NEW), &p(SCR)) {
         let msg = format!("could not put the new {SCR} in place: {e}");
         return Err(undo(dir, exe_moved, false, msg));
     }
@@ -208,7 +221,7 @@ mod tests {
     fn swap_failing_at_exe_step_restores_old_install() {
         let d = installed();
         write(d.path(), SCR_NEW, "new");
-        let err = swap_with(d.path(), |_, _| Err(io::Error::other("boom"))).unwrap_err();
+        let err = swap_with(d.path(), rename_file, |_, _| Err(io::Error::other("boom"))).unwrap_err();
         assert!(err.contains("asciiglow.exe"), "{err}");
         assert_eq!(read(d.path(), SCR), "old");
         assert_eq!(read(d.path(), EXE), "old");
@@ -216,6 +229,33 @@ mod tests {
         assert_eq!(read(d.path(), SCR_NEW), "new");
         assert!(!exists(d.path(), SCR_OLD));
         assert!(!exists(d.path(), EXE_OLD));
+    }
+
+    #[test]
+    fn swap_failing_at_placing_new_restores_both_names() {
+        let d = installed();
+        write(d.path(), SCR_NEW, "new");
+        let err = swap_with(d.path(), |_, _| Err(io::Error::other("boom")), link_or_copy)
+            .unwrap_err();
+        assert!(err.contains("new asciiglow.scr"), "{err}");
+        assert_eq!(read(d.path(), SCR), "old");
+        assert_eq!(read(d.path(), EXE), "old");
+        assert_eq!(read(d.path(), SCR_NEW), "new");
+        assert!(!exists(d.path(), SCR_OLD));
+        assert!(!exists(d.path(), EXE_OLD));
+    }
+
+    #[test]
+    fn swap_with_only_old_files_fails_and_keeps_them() {
+        let d = tempfile::tempdir().unwrap();
+        write(d.path(), SCR_OLD, "old");
+        write(d.path(), EXE_OLD, "old");
+        write(d.path(), SCR_NEW, "new");
+        assert!(swap(d.path()).is_err());
+        assert_eq!(read(d.path(), SCR_OLD), "old");
+        assert_eq!(read(d.path(), EXE_OLD), "old");
+        assert_eq!(read(d.path(), SCR_NEW), "new");
+        assert!(!exists(d.path(), SCR));
     }
 
     #[test]
