@@ -786,11 +786,18 @@ impl Host {
     }
 
     fn init_gfx(&mut self, el: &ActiveEventLoop) -> Gfx {
+        // Wayland does not say which monitor is the main one; the desktop fits
+        // the window there.
+        let (size, min, maximized) = el
+            .primary_monitor()
+            .map(|m| m.size().to_logical::<f64>(m.scale_factor()))
+            .map_or((screens::WINDOW, screens::MIN_WINDOW, false), |s| screens::window_fit(s.width, s.height));
         let attrs = Window::default_attributes()
             .with_title("ASCII Glow Settings")
             .with_window_icon(crate::icon::window_icon())
-            .with_inner_size(winit::dpi::LogicalSize::new(1500.0, 900.0))
-            .with_min_inner_size(winit::dpi::LogicalSize::new(screens::MIN_WINDOW.0, screens::MIN_WINDOW.1))
+            .with_inner_size(winit::dpi::LogicalSize::new(size.0, size.1))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(min.0, min.1))
+            .with_maximized(maximized)
             // Windows shows a new window white until its first frame:
             // start hidden, draw once, then show (see resumed).
             .with_visible(!cfg!(windows));

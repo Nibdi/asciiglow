@@ -12,6 +12,20 @@ pub const MAX_PREVIEW_SIDE: u32 = 8192;
 /// Smallest the settings window may be, in points.
 pub const MIN_WINDOW: (f64, f64) = (1060.0, 560.0);
 
+/// Size the settings window opens at, in points.
+pub const WINDOW: (f64, f64) = (1500.0, 900.0);
+
+/// Height kept free for the title bar and the taskbar, in points.
+const BARS: f64 = 90.0;
+
+/// How to open the window on a monitor of `w` x `h` points: its size, the
+/// smallest size allowed, and whether to start maximized ([`WINDOW`] does
+/// not fit).
+pub fn window_fit(w: f64, h: f64) -> ((f64, f64), (f64, f64), bool) {
+    let fit = |size: (f64, f64)| (size.0.min(w), size.1.min(h - BARS));
+    (fit(WINDOW), fit(MIN_WINDOW), fit(WINDOW) != WINDOW)
+}
+
 /// Ratios offered a friendly name, as (name, width, height).
 const RATIOS: [(&str, f32, f32); 7] = [
     ("21:9", 21.0, 9.0),
@@ -169,5 +183,17 @@ mod tests {
         assert_eq!(preview_width(1500.0), 640.0);
         assert_eq!(preview_width(1200.0), 460.0);
         assert_eq!(preview_width(1000.0), 300.0);
+    }
+
+    #[test]
+    fn window_fits_the_monitor() {
+        // 1920x1080 at 100%.
+        assert_eq!(window_fit(1920.0, 1080.0), (WINDOW, MIN_WINDOW, false));
+        // A 1920x1080 laptop at 150%.
+        assert_eq!(window_fit(1280.0, 720.0), ((1280.0, 630.0), MIN_WINDOW, true));
+        // 1280x800 at 160%: even the smallest size is too big.
+        assert_eq!(window_fit(800.0, 500.0), ((800.0, 410.0), (800.0, 410.0), true));
+        // 1920x1080 at 125%: wide enough, but not tall enough with the bars.
+        assert_eq!(window_fit(1536.0, 864.0), ((1500.0, 774.0), MIN_WINDOW, true));
     }
 }
