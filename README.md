@@ -236,10 +236,11 @@ is full of shots that work well (it is not bundled, it is their video). More
 tips in [guide/videos.md](guide/videos.md#tips-for-good-clips).
 
 **Why does Windows warn about it or block it?**
-Windows releases are code-signed from version 0.5.2, but the certificate is new
-and Windows may not trust it until enough people have used it. SmartScreen lets
-you continue with "More info", then "Run anyway". Smart App Control on Windows
-11 has no such button: if it blocks ASCII Glow, the only way around it is to
+Windows releases are code-signed from version 0.5.2. On a Windows 11 test PC
+with Smart App Control on, 0.5.2 downloaded and installed without any warnings.
+The certificate is new though, so Windows may still warn on some PCs.
+SmartScreen lets you continue with "More info", then "Run anyway". Smart App
+Control has no such button: if it blocks ASCII Glow, the only way around it is to
 turn it off (Windows Security, App & browser control), and Windows may not let
 you turn it back on without resetting Windows. The source is all here, and the
 release zip is built by GitHub Actions from this repository
