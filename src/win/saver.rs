@@ -147,12 +147,13 @@ impl Saver {
             // rescales a set size when the window lands on a monitor with
             // another scale (a 300% TV made it 3x too big). Hidden until its
             // first frame, so no white window flashes up.
+            // Not on top yet: without a graphics driver Windows refuses to draw
+            // in a window that is both fullscreen and on top (see draw).
             let attrs = Window::default_attributes()
                 .with_position(monitor.position())
                 .with_visible(false)
                 .with_title("ASCII Glow")
                 .with_decorations(false)
-                .with_window_level(WindowLevel::AlwaysOnTop)
                 .with_fullscreen(Some(Fullscreen::Borderless(Some(monitor.clone()))));
             let window = match el.create_window(attrs) {
                 Ok(w) => Arc::new(w),
@@ -281,6 +282,7 @@ impl Saver {
             if !screen.shown {
                 screen.shown = true;
                 screen.window.set_visible(true);
+                screen.window.set_window_level(WindowLevel::AlwaysOnTop);
                 // Keys go to the focused window; a hidden one never got focus.
                 screen.window.focus_window();
             }
