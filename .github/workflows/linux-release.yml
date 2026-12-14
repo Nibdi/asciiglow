@@ -62,6 +62,8 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v3
         with:
+          # Published by hand once the signed Windows zip has been added.
+          draft: true
           files: |
             target/debian/*.deb
             target/debian/*.deb.sha256
