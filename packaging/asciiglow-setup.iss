@@ -273,6 +273,8 @@ begin
   Dialog := IFileDialog(CreateComObject(StringToGuid(CLSID_FileOpenDialog)));
   OleCheck(Dialog.SetOptions(FOS_PICKFOLDERS or FOS_FORCEFILESYSTEM or FOS_PATHMUSTEXIST or FOS_NOCHANGEDIR));
   Dialog.SetTitle('Where should ASCII Glow be installed?');
+  { Our own folder looks empty there, as only folders are shown. }
+  if CompareText(ExtractFileName(Start), 'asciiglow') = 0 then Start := ExtractFileDir(Start);
   while not DirExists(Start) and (ExtractFileDir(Start) <> Start) do Start := ExtractFileDir(Start);
   Iid := StringToGuid(IID_ShellItem);
   if SHCreateItemFromParsingName(Start, 0, Iid, Item) = 0 then Dialog.SetFolder(Item);
