@@ -62,6 +62,17 @@ Write-Host ''
 
 Stop-AsciiGlow
 
+# Installed with asciiglow-setup.exe: its own uninstaller does all of this.
+$entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\asciiglow_is1' -ErrorAction SilentlyContinue
+if ($entry) {
+    $unins = "$($entry.UninstallString)".Trim('"')
+    if ($unins -and (Test-Path -LiteralPath $unins)) {
+        Write-Host 'Starting the uninstaller. You can also find it in Windows Settings, Apps.'
+        Start-Process -FilePath $unins -Wait
+        exit 0
+    }
+}
+
 if (Test-Path $StateFile) {
     $state = (Get-Content -Raw -Encoding UTF8 $StateFile).TrimStart([char]0xFEFF) | ConvertFrom-Json
     Write-Host 'Settings:'

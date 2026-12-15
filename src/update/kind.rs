@@ -8,7 +8,7 @@ use super::assets::Target;
 /// Where this copy came from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum InstallKind {
-    /// Under %LOCALAPPDATA%\Programs\asciiglow, where the Windows installer puts it.
+    /// In %LOCALAPPDATA%\Programs\asciiglow, or the folder picked in asciiglow-setup.exe.
     Windows,
     /// /usr/bin/asciiglow owned by dpkg.
     Deb,
@@ -38,13 +38,15 @@ fn normal(p: &Path) -> String {
 }
 
 /// Windows: an installed copy is `asciiglow.exe` or `asciiglow.scr` directly in
-/// `<local_app_data>\Programs\asciiglow`. Compared as text so it can be tested anywhere.
+/// `<local_app_data>\Programs\asciiglow` or in `setup_dir`, the folder setup installed
+/// to. Compared as text so it can be tested anywhere.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub fn windows_kind(exe: &Path, local_app_data: &Path) -> InstallKind {
+pub fn windows_kind(exe: &Path, local_app_data: &Path, setup_dir: Option<&Path>) -> InstallKind {
     let folder = format!("{}/programs/asciiglow", normal(local_app_data));
+    let setup_dir = setup_dir.map(normal);
     let exe = normal(exe);
     match exe.rsplit_once('/') {
-        Some((dir, "asciiglow.exe" | "asciiglow.scr")) if dir == folder => InstallKind::Windows,
+        Some((dir, "asciiglow.exe" | "asciiglow.scr")) if dir == folder || setup_dir.as_deref() == Some(dir) => InstallKind::Windows,
         _ => InstallKind::Other,
     }
 }
@@ -97,7 +99,7 @@ pub fn install_kind() -> InstallKind {
 pub fn install_kind() -> InstallKind {
     let exe = std::env::current_exe().unwrap_or_default();
     match std::env::var_os("LOCALAPPDATA") {
-        Some(local) => windows_kind(&exe, Path::new(&local)),
+        Some(local) => windows_kind(&exe, Path::new(&local), crate::win::setup::install_location().as_deref()),
         None => InstallKind::Other,
     }
 }
@@ -112,7 +114,7 @@ mod tests {
 
     #[test]
     fn windows_kind_only_in_programs_folder() {
-        let kind = |exe: &str| windows_kind(Path::new(exe), Path::new(LOCAL));
+        let kind = |exe: &str| windows_kind(Path::new(exe), Path::new(LOCAL), None);
         assert_eq!(kind(r"C:\Users\x\AppData\Local\Programs\asciiglow\asciiglow.exe"), InstallKind::Windows);
         assert_eq!(kind(r"C:\Users\x\AppData\Local\Programs\asciiglow\asciiglow.scr"), InstallKind::Windows);
         // Windows paths are not case sensitive.
@@ -123,6 +125,16 @@ mod tests {
         assert_eq!(kind(r"C:\Users\x\AppData\Local\Programs\asciiglow\other.exe"), InstallKind::Other);
         assert_eq!(kind(r"C:\Users\x\AppData\Local\Programs\asciiglow\sub\asciiglow.exe"), InstallKind::Other);
         assert_eq!(kind(r"C:\Users\x\AppData\Local\Programs\asciiglow-old\asciiglow.exe"), InstallKind::Other);
+    }
+
+    #[test]
+    fn windows_kind_in_the_folder_picked_in_setup() {
+        // Inno Setup writes the folder with a backslash at the end.
+        let kind = |exe: &str| windows_kind(Path::new(exe), Path::new(LOCAL), Some(Path::new(r"D:\Apps\asciiglow\")));
+        assert_eq!(kind(r"d:\apps\asciiglow\asciiglow.scr"), InstallKind::Windows);
+        assert_eq!(kind(r"D:\Apps\asciiglow\sub\asciiglow.exe"), InstallKind::Other);
+        assert_eq!(kind(r"D:\dl\asciiglow.exe"), InstallKind::Other);
+        assert_eq!(kind(r"C:\Users\x\AppData\Local\Programs\asciiglow\asciiglow.exe"), InstallKind::Windows);
     }
 
     #[test]

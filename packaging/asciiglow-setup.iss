@@ -1,0 +1,300 @@
+; ASCII Glow's Windows installer (Inno Setup 7), for the current user, no admin.
+; Built by sign-windows.ps1 from one folder with asciiglow.exe (already signed) and
+; the files the Windows workflow puts in asciiglow-setup-files.zip:
+;   ISCC /DAppVersion=0.6.0 [/DSign "/Sasciiglow=<command> $f"] asciiglow-setup.iss
+#ifndef AppVersion
+  #error Pass /DAppVersion=x.y.z
+#endif
+
+[Setup]
+; The app reads this entry (src/win/setup.rs): never change the AppId.
+AppId=asciiglow
+AppName=ASCII Glow
+AppVersion={#AppVersion}
+VersionInfoVersion={#AppVersion}
+AppPublisher=Nibdi
+AppPublisherURL=https://github.com/Nibdi/asciiglow
+DefaultDirName={localappdata}\Programs\asciiglow
+PrivilegesRequired=lowest
+ArchitecturesAllowed=x64compatible
+ArchitecturesInstallIn64BitMode=x64compatible
+MinVersion=10.0
+DisableWelcomePage=yes
+; The folder is asked once; a later setup uses the same one.
+DisableDirPage=auto
+AllowUNCPath=no
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+ArchiveExtraction=enhanced/nopassword
+WizardStyle=modern dynamic
+SetupIconFile=asciiglow.ico
+WizardSmallImageFile=setup-small.png
+WizardSmallImageFileDynamicDark=setup-small.png
+WizardImageFile=setup-side.png
+WizardImageFileDynamicDark=setup-side.png
+ChangesEnvironment=yes
+WizardSizePercent=100
+UninstallDisplayIcon={app}\asciiglow.exe
+UninstallDisplayName=ASCII Glow
+CloseApplications=no
+OutputBaseFilename=asciiglow-setup
+OutputDir=output
+Compression=lzma2
+SolidCompression=yes
+#ifdef Sign
+SignTool=asciiglow
+SignedUninstaller=yes
+#endif
+
+[Tasks]
+Name: saver; Description: "Use ASCII Glow as my screensaver"
+Name: ffmpeg; Description: "Download ffmpeg (34 MB), needed for videos"; Check: not HasFfmpeg
+
+[Files]
+Source: "asciiglow.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "asciiglow.exe"; DestDir: "{app}"; DestName: "asciiglow.scr"; Flags: ignoreversion
+Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+
+[UninstallDelete]
+; Left by an in-app update that was cut off.
+Type: files; Name: "{app}\asciiglow.scr.new"
+Type: files; Name: "{app}\asciiglow.scr.old"
+Type: files; Name: "{app}\asciiglow.exe.old"
+
+[Icons]
+Name: "{userprograms}\ASCII Glow Settings"; Filename: "{app}\asciiglow.exe"; Parameters: "/c"; WorkingDir: "{app}"
+
+[Run]
+Filename: "{app}\asciiglow.exe"; Parameters: "/c"; Description: "Open ASCII Glow Settings"; Flags: postinstall nowait skipifsilent
+
+[UninstallRun]
+Filename: "{app}\asciiglow.exe"; Parameters: "--setup-restore"; Flags: runhidden waituntilterminated; RunOnceId: "restore"
+
+[Messages]
+FinishedHeadingLabel=ASCII Glow is ready
+WizardSelectTasks=Install ASCII Glow
+SelectTasksDesc=A screensaver that turns your videos and pictures into glowing ASCII art.
+SelectTasksLabel2=Choose what setup should do, then click Install.
+WizardSelectDir=Install ASCII Glow
+SelectDirDesc=A screensaver that turns your videos and pictures into glowing ASCII art.
+SelectDirLabel3=ASCII Glow will be installed in this folder. Most people can keep it.
+
+[Code]
+procedure CloseAsciiGlow;
+var Code: Integer;
+begin
+  { An open program cannot be deleted, so close it first. }
+  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /IM asciiglow.exe /IM asciiglow.scr', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  if Code = 0 then Sleep(500);
+end;
+
+function DefaultDir: String;
+begin
+  Result := ExpandConstant('{localappdata}\Programs\asciiglow');
+end;
+
+{ Installed by setup before, now registered in Windows' app list. }
+function HasSetupInstall: Boolean;
+begin
+  Result := RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\asciiglow_is1');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  CloseAsciiGlow;
+  { A setup that was cut off leaves an uninstaller Windows does not know; without
+    this the next one would add a second (unins001). Only in our own folder. }
+  if not HasSetupInstall and (CompareText(ExtractFileName(ExpandConstant('{app}')), 'asciiglow') = 0)
+      and FileExists(ExpandConstant('{app}\asciiglow.exe')) then begin
+    DeleteFile(ExpandConstant('{app}\unins000.exe'));
+    DeleteFile(ExpandConstant('{app}\unins000.dat'));
+    DeleteFile(ExpandConstant('{app}\unins000.msg'));
+  end;
+  Result := '';
+end;
+
+const
+  FfUrl = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z';
+  FfHash = '835b9a733445ba7a56a37a26cf7bde84e2f3ce7da2a8ec984276bb2abb1b922c';
+  FfDir = 'ffmpeg-9.1-essentials_build';
+var
+  FfNote: TNewStaticText;
+  Page: TDownloadWizardPage;
+  Unpack: TExtractionWizardPage;
+  FfReady, Raised, SaverFailed: Boolean;
+
+{ One ffmpeg for all programs, in the per-user programs folder and on PATH. }
+function FfHome: String;
+begin
+  Result := ExpandConstant('{localappdata}\Programs\ffmpeg');
+end;
+
+{ The same places the app looks in. }
+function HasFfmpeg: Boolean;
+begin
+  Result := (FileSearch('ffmpeg.exe', GetEnv('PATH')) <> '')
+    or FileExists(ExpandConstant('{localappdata}\Microsoft\WinGet\Links\ffmpeg.exe'))
+    or FileExists(FfHome + '\bin\ffmpeg.exe');
+end;
+
+procedure AddToPath(Dir: String);
+var
+  P: String;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', P) then P := '';
+  if Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(P) + ';') > 0 then Exit;
+  if (P <> '') and (P[Length(P)] <> ';') then P := P + ';';
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', P + Dir);
+end;
+
+procedure RemoveFromPath(Dir: String);
+var
+  P: String;
+  I: Integer;
+begin
+  if not RegQueryStringValue(HKCU, 'Environment', 'Path', P) then Exit;
+  I := Pos(';' + Lowercase(Dir) + ';', ';' + Lowercase(P) + ';');
+  if I = 0 then Exit;
+  Delete(P, I, Length(Dir) + 1);
+  if (P <> '') and (P[Length(P)] = ';') then Delete(P, Length(P), 1);
+  RegWriteExpandStringValue(HKCU, 'Environment', 'Path', P);
+end;
+
+procedure InitializeWizard;
+begin
+  { Icon: same space above, below and to the right, instead of filling the corner. }
+  with WizardForm.WizardSmallBitmapImage do begin
+    Stretch := True;
+    Height := WizardForm.MainPanel.ClientHeight - 2 * ScaleY(9);
+    Width := Height;
+    Top := ScaleY(9);
+    Left := WizardForm.MainPanel.ClientWidth - Width - ScaleY(9);
+  end;
+  FfNote := TNewStaticText.Create(WizardForm);
+  FfNote.Parent := WizardForm.SelectTasksPage;
+  FfNote.Caption := 'ffmpeg is already installed, so videos will work.';
+  FfNote.Top := WizardForm.TasksList.Top + ScaleY(40);
+  FfNote.Left := WizardForm.TasksList.Left + ScaleX(4);
+  FfNote.Visible := HasFfmpeg;
+  if FfNote.Visible then WizardForm.TasksList.Height := ScaleY(32);
+  Page := CreateDownloadPage('Downloading ffmpeg', 'ASCII Glow uses it to play videos.', nil);
+  Page.ShowBaseNameInsteadOfUrl := True;
+  Unpack := CreateExtractionPage('Unpacking ffmpeg', 'This takes a few seconds.', nil);
+end;
+
+{ A failed download never stops the install. }
+procedure GetFfmpeg;
+begin
+  FfReady := False;
+  try
+    Page.Clear;
+    Page.Add(FfUrl, 'ffmpeg.7z', FfHash);
+    Page.Show;
+    try Page.Download; finally Page.Hide; end;
+    Unpack.Clear;
+    Unpack.Add(ExpandConstant('{tmp}\ffmpeg.7z'), ExpandConstant('{tmp}\ff'), True);
+    Unpack.Show;
+    try Unpack.Extract; finally Unpack.Hide; end;
+    FfReady := FileExists(ExpandConstant('{tmp}\ff\' + FfDir + '\bin\ffmpeg.exe'));
+  except
+    Log('ffmpeg: ' + GetExceptionMessage);
+  end;
+end;
+
+{ Setup never asks for admin rights, so the folder must be one the user can write to. }
+function CanWriteTo(Dir: String): Boolean;
+var
+  Test: String;
+begin
+  while not DirExists(Dir) and (ExtractFileDir(Dir) <> Dir) do Dir := ExtractFileDir(Dir);
+  { Creating a folder is what setup does first, and may be refused where files are not. }
+  Test := AddBackslash(Dir) + 'asciiglow-write-test';
+  Result := CreateDir(Test);
+  if Result then begin
+    Result := SaveStringToFile(Test + '\test.txt', 'test', False);
+    DeleteFile(Test + '\test.txt');
+    RemoveDir(Test);
+  end;
+end;
+
+{ Installed with install.cmd before: update that copy instead of adding a second one. }
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpSelectDir) and not HasSetupInstall and FileExists(DefaultDir + '\asciiglow.scr');
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+begin
+  Result := True;
+  if (CurPageID = wpSelectDir) and not CanWriteTo(WizardDirValue) then begin
+    SuppressibleMsgBox('You cannot install to this folder without admin rights:' + #13#10#13#10 + WizardDirValue + #13#10#13#10 +
+      'Pick a folder of your own, or keep the one setup suggested.', mbError, MB_OK, IDOK);
+    Result := False;
+    Exit;
+  end;
+  if (CurPageID = wpSelectTasks) and WizardIsTaskSelected('ffmpeg') then GetFfmpeg;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+  Src: String;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  if FfReady then begin
+    Src := ExpandConstant('{tmp}\ff\' + FfDir);
+    FfReady := ForceDirectories(FfHome + '\bin')
+      and CopyFile(Src + '\bin\ffmpeg.exe', FfHome + '\bin\ffmpeg.exe', False);
+    CopyFile(Src + '\LICENSE', FfHome + '\LICENSE', False);
+    if FfReady then begin
+      AddToPath(FfHome + '\bin');
+      SaveStringToFile(FfHome + '\installed-by-asciiglow.txt', 'ASCII Glow setup put ffmpeg here.', False);
+    end;
+  end;
+  if WizardIsTaskSelected('saver') then begin
+    SaverFailed := not Exec(ExpandConstant('{app}\asciiglow.exe'), '--setup-apply', '', SW_HIDE, ewWaitUntilTerminated, Code);
+    if not SaverFailed then begin
+      Raised := Code = 10;
+      SaverFailed := (Code <> 0) and (Code <> 10);
+    end;
+    Log(Format('setup-apply: code %d', [Code]));
+  end;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+var
+  T: String;
+begin
+  if CurPageID = wpSelectTasks then
+    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if CurPageID <> wpFinished then Exit;
+  T := 'ASCII Glow is installed.' + #13#10#13#10 +
+    'You can set when it starts in ASCII Glow Settings, on the Screensaver page. It is in the Start menu.';
+  if Raised then
+    T := T + #13#10#13#10 + 'Your display used to turn off before the screensaver could start, so setup made that time longer.';
+  if SaverFailed then
+    T := T + #13#10#13#10 + 'Windows'' screensaver settings could not be changed. Pick ASCII Glow in Windows'' own screensaver settings instead.';
+  if WizardIsTaskSelected('ffmpeg') and not FfReady then
+    T := T + #13#10#13#10 + 'ffmpeg could not be downloaded, so videos will not play yet. Pictures work. Run setup again to retry.';
+  WizardForm.FinishedLabel.Caption := T;
+  WizardForm.FinishedLabel.AutoSize := True;
+  WizardForm.RunList.Top := WizardForm.FinishedLabel.Top + WizardForm.FinishedLabel.Height + ScaleY(12);
+end;
+
+{ Other programs may use ffmpeg by now: ask, and keep it unless the answer is yes. }
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep <> usUninstall then Exit;
+  CloseAsciiGlow;
+  if not FileExists(FfHome + '\installed-by-asciiglow.txt') then Exit;
+  if SuppressibleMsgBox('Remove ffmpeg too?' + #13#10#13#10 +
+      'ASCII Glow''s setup installed it. Choose No if other programs use it.',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2, IDNO) = IDYES then begin
+    RemoveFromPath(FfHome + '\bin');
+    DeleteFile(FfHome + '\bin\ffmpeg.exe');
+    DeleteFile(FfHome + '\LICENSE');
+    DeleteFile(FfHome + '\installed-by-asciiglow.txt');
+    RemoveDir(FfHome + '\bin');
+    RemoveDir(FfHome);
+  end;
+end;

@@ -22,8 +22,13 @@ const NEW_EXE: &str = "asciiglow-new.exe";
 const START_WAIT: Duration = Duration::from_secs(10);
 const EXIT_WAIT_MS: u32 = 60_000;
 
-/// `%LOCALAPPDATA%\Programs\asciiglow`, where the installer puts the program.
+/// The folder this installed copy runs from.
 fn install_dir() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+/// `%LOCALAPPDATA%\Programs\asciiglow`, the only folder versions before 0.6.0 install to.
+fn default_dir() -> Option<PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")?;
     Some(PathBuf::from(local).join("Programs").join("asciiglow"))
 }
@@ -83,6 +88,7 @@ fn wait_for_marker(child: &mut Child, marker: &Path) -> Result<(), String> {
 /// exit, swaps the files and opens Settings again. Returns `Relaunching` only once the
 /// new program has said it is running, because the caller exits right after.
 pub fn install(file: &Path, _release: &Release) -> Result<InstallOutcome, String> {
+    let dir = install_dir().ok_or("could not find the install folder")?;
     let work = file.parent().ok_or("the download has no folder")?;
     let new_exe = unpack(file, work)?;
     let marker = work.join(MARKER);
@@ -90,6 +96,7 @@ pub fn install(file: &Path, _release: &Release) -> Result<InstallOutcome, String
     let mut child = Command::new(&new_exe)
         .arg("--finish-update")
         .arg(std::process::id().to_string())
+        .arg(&dir)
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -126,18 +133,18 @@ fn open_settings(dir: &Path) {
         .spawn();
 }
 
-/// The `--finish-update <pid>` mode, run as `asciiglow-new.exe` in the update folder:
+/// The `--finish-update <pid> [folder]` mode, run as `asciiglow-new.exe` in the update folder:
 /// say it is running, wait for the old Settings window (`pid`) to close, replace the
 /// installed files, open Settings again. A failure puts the old files back, leaves its
 /// reason for Settings to show, and opens the old Settings. Returns the exit code.
-pub fn finish_update(pid: u32) -> i32 {
+pub fn finish_update(pid: u32, dir: Option<PathBuf>) -> i32 {
     let Ok(me) = std::env::current_exe() else { return 1 };
     let Some(work) = me.parent() else { return 1 };
     // The old window is waiting for this file, so write it first of all.
     if std::fs::write(work.join(MARKER), b"started").is_err() {
         return 1;
     }
-    let Some(dir) = install_dir() else {
+    let Some(dir) = dir.or_else(default_dir) else {
         finish::write_error(&finish::error_file(), "could not find the install folder");
         return 1;
     };
@@ -149,6 +156,11 @@ pub fn finish_update(pid: u32) -> i32 {
     match result {
         Ok(()) => {
             swap::cleanup(&dir);
+            if crate::win::setup::install_location().is_some_and(|d| d.canonicalize().ok() == dir.canonicalize().ok())
+                && let Err(e) = crate::win::setup::set_listed_version(super::CURRENT)
+            {
+                eprintln!("update: {e}");
+            }
             open_settings(&dir);
             0
         }

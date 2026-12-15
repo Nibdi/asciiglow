@@ -1,7 +1,8 @@
 name: Windows release
 
-# Builds the Windows zip and keeps it as a workflow artifact. It is not attached
-# to the release here: it is signed first (packaging/sign-windows.ps1), then
+# Builds the Windows zip and the files for setup, and keeps them as a workflow
+# artifact. They are not attached to the release here: packaging/sign-windows.ps1
+# signs the program, packs and signs asciiglow-setup.exe, and the results are
 # uploaded to the draft release that the Linux workflow makes.
 
 on:
@@ -32,16 +33,25 @@ jobs:
           Copy-Item README.md, LICENSE, CODE_SIGNING_POLICY.md dist/
           Copy-Item guide -Destination dist/guide -Recurse
           Get-ChildItem dist
+          New-Item -ItemType Directory -Force -Path setup | Out-Null
+          Copy-Item packaging/asciiglow-setup.iss, packaging/setup-side.png, packaging/setup-small.png, assets/icon/asciiglow.ico, LICENSE setup/
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$' | Select-Object -First 1).Matches[0].Groups[1].Value
+          [IO.File]::WriteAllText("$PWD/setup/version.txt", $version)
       - name: Zip
         shell: pwsh
         run: |
           Compress-Archive -Path dist/* -DestinationPath asciiglow-windows.zip
+          Compress-Archive -Path setup/* -DestinationPath asciiglow-setup-files.zip
           # sha256sum format ("<hex>  <name>"), lowercase, LF, no BOM: the in-app updater reads it.
-          $hash = (Get-FileHash -Algorithm SHA256 asciiglow-windows.zip).Hash.ToLower()
-          [IO.File]::WriteAllText("$PWD/asciiglow-windows.zip.sha256", "$hash  asciiglow-windows.zip`n", (New-Object Text.UTF8Encoding($false)))
+          foreach ($name in 'asciiglow-windows.zip', 'asciiglow-setup-files.zip') {
+            $hash = (Get-FileHash -Algorithm SHA256 $name).Hash.ToLower()
+            [IO.File]::WriteAllText("$PWD/$name.sha256", "$hash  $name`n", (New-Object Text.UTF8Encoding($false)))
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: asciiglow-windows-unsigned
           path: |
             asciiglow-windows.zip
             asciiglow-windows.zip.sha256
+            asciiglow-setup-files.zip
+            asciiglow-setup-files.zip.sha256

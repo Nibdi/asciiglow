@@ -119,8 +119,8 @@ type Ffmpeg = (std::process::Child, std::process::ChildStdout, std::thread::Join
 const WINDOWS_FFMPEG_FLAGS: u32 = 0x0800_0000 | 0x0000_4000;
 
 /// The ffmpeg to run. Linux: `ffmpeg` from PATH. Windows: ffmpeg.exe from PATH,
-/// else winget's Links folder (a screensaver started by Windows may still have
-/// the PATH from before ffmpeg was installed), else plain `ffmpeg.exe`.
+/// else where our setup or winget puts it (a screensaver started by Windows may
+/// still have the PATH from before ffmpeg was installed), else plain `ffmpeg.exe`.
 fn find_ffmpeg(path_var: Option<&str>, local_app_data: Option<&Path>, exists: impl Fn(&Path) -> bool, windows: bool) -> PathBuf {
     if !windows {
         return PathBuf::from("ffmpeg");
@@ -134,12 +134,9 @@ fn find_ffmpeg(path_var: Option<&str>, local_app_data: Option<&Path>, exists: im
     if let Some(p) = on_path {
         return p;
     }
-    if let Some(links) = local_app_data.map(|l| l.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe")) {
-        if exists(&links) {
-            return links;
-        }
-    }
-    PathBuf::from("ffmpeg.exe")
+    let setup = local_app_data.map(|l| l.join("Programs").join("ffmpeg").join("bin").join("ffmpeg.exe"));
+    let winget = local_app_data.map(|l| l.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe"));
+    [setup, winget].into_iter().flatten().find(|p| exists(p)).unwrap_or_else(|| PathBuf::from("ffmpeg.exe"))
 }
 
 /// ffmpeg at low priority: `nice -n 19 ffmpeg` on Linux, below-normal priority
@@ -389,6 +386,12 @@ pub(crate) mod tests {
         let links = Path::new(r"C:\L").join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe");
         let found = find_ffmpeg(Some(r"C:\x"), Some(Path::new(r"C:\L")), |p| p == links, true);
         assert_eq!(found, links);
+    }
+
+    #[test]
+    fn ffmpeg_from_our_setup_is_found_without_path() {
+        let own = Path::new(r"C:\L").join("Programs").join("ffmpeg").join("bin").join("ffmpeg.exe");
+        assert_eq!(find_ffmpeg(Some(r"C:\x"), Some(Path::new(r"C:\L")), |p| p == own, true), own);
     }
 
     #[test]

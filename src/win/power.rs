@@ -4,7 +4,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// install-state.json, written by install.ps1 and read by uninstall.ps1.
+/// install-state.json, written by setup (`setup.rs`) or install.ps1 and read on uninstall.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct State {
     pub version: u32,
@@ -48,7 +48,7 @@ pub enum Sync {
     Write(u32),
     /// Someone changed display-off since we set it: leave it.
     LeaveChanged,
-    /// Not installed with install.ps1: nothing of ours to keep in step.
+    /// No install record: nothing of ours to keep in step.
     NotInstalled,
 }
 
@@ -288,7 +288,7 @@ fn try_sync(cfg: &crate::config::Config, state: &mut State) -> Result<Option<u32
 
 /// Run a console tool without flashing a console window; its stdout.
 #[cfg(windows)]
-fn run(program: &str, args: &[&str]) -> Result<String, String> {
+pub(super) fn run(program: &str, args: &[&str]) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let out = std::process::Command::new(program)

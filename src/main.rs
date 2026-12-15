@@ -50,8 +50,12 @@ fn main() {
     {
         let args: Vec<String> = std::env::args().skip(1).collect();
         // The new copy of an update (run from the update folder), before anything else.
-        if let Some(pid) = update::finish::parse_finish_args(&args) {
-            std::process::exit(update::windows::finish_update(pid));
+        if let Some((pid, dir)) = update::finish::parse_finish_args(&args) {
+            std::process::exit(update::windows::finish_update(pid, dir));
+        }
+        // Called by asciiglow-setup.exe and its uninstaller.
+        if let Some(job) = win::setup::parse_args(&args) {
+            std::process::exit(win::setup::run_job(job));
         }
         // An installed copy first puts right a swap that was interrupted.
         update::windows::startup_recovery();

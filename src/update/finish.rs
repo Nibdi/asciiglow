@@ -13,11 +13,12 @@ use super::parse_version;
 /// Shown when Windows refuses to start the downloaded program.
 pub const BLOCKED: &str = "Windows blocked the new version. Smart App Control can do this to unsigned programs.";
 
-/// `--finish-update <pid>` (program name left out): the pid of the Settings process
-/// that started the update. None when the flag is missing or the pid is not a number.
-pub fn parse_finish_args(args: &[String]) -> Option<u32> {
+/// `--finish-update <pid> [folder]` (program name left out): the pid of the Settings
+/// process that started the update and the folder it is installed in. Versions before
+/// 0.6.0 do not send the folder. None when the flag is missing or the pid is not a number.
+pub fn parse_finish_args(args: &[String]) -> Option<(u32, Option<PathBuf>)> {
     let at = args.iter().position(|a| a == "--finish-update")?;
-    args.get(at + 1)?.parse().ok()
+    Some((args.get(at + 1)?.parse().ok()?, args.get(at + 2).map(PathBuf::from)))
 }
 
 /// Windows says "access denied" (5), "blocked by policy" (1260) or "Application
@@ -91,7 +92,8 @@ mod tests {
 
     #[test]
     fn finish_args() {
-        assert_eq!(parse_finish_args(&args(&["--finish-update", "1234"])), Some(1234));
+        assert_eq!(parse_finish_args(&args(&["--finish-update", "1234"])), Some((1234, None)));
+        assert_eq!(parse_finish_args(&args(&["--finish-update", "1234", r"D:\My Apps\asciiglow"])), Some((1234, Some(PathBuf::from(r"D:\My Apps\asciiglow")))));
         assert_eq!(parse_finish_args(&args(&["--finish-update"])), None);
         assert_eq!(parse_finish_args(&args(&["--finish-update", "abc"])), None);
         assert_eq!(parse_finish_args(&args(&["--finish-update", "-5"])), None);
@@ -99,7 +101,7 @@ mod tests {
         assert_eq!(parse_finish_args(&args(&["/c"])), None);
         assert_eq!(parse_finish_args(&args(&[])), None);
         // The pid is the word after the flag, wherever the flag is.
-        assert_eq!(parse_finish_args(&args(&["x", "--finish-update", "7"])), Some(7));
+        assert_eq!(parse_finish_args(&args(&["x", "--finish-update", "7"])), Some((7, None)));
     }
 
     #[test]

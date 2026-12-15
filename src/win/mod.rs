@@ -5,4 +5,7 @@ pub mod monitors;
 pub mod plan;
 pub mod power;
 #[cfg(windows)]
+pub mod reg;
+#[cfg(windows)]
 pub mod saver;
+pub mod setup;
