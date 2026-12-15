@@ -51,45 +51,41 @@ On Windows, ASCII Glow is a normal Windows screensaver (`.scr`): Windows
 decides when it starts, holds it off for videos and games, and handles the
 lock screen.
 
-1. Download `asciiglow-windows.zip` from
-   [Releases](https://github.com/Nibdi/asciiglow/releases) and unzip it.
-2. Run `install.cmd`. If SmartScreen warns about an unknown app, click
-   "More info", then "Run anyway". If Windows 11's Smart App Control blocks
-   it, see the [FAQ](#faq).
-3. Answer the prompts:
-   - **ffmpeg:** needed for videos, pictures work without it. If it is
-     missing, the installer offers to install it with winget. Saying no
-     continues the install; videos are skipped until ffmpeg is there.
-   - **Screensaver wait time:** minutes without input before it starts
-     (suggested 5).
-   - **Display off:** minutes before the display turns off (suggested wait
-     time + 30 min of screensaver). Saving in ASCII Glow Settings later keeps
-     this in step with "Blank after", unless you change it yourself in Windows.
-   - **Lock screen:** whether closing the screensaver shows the lock screen
-     (Enter keeps what you have now).
-
-   For the times: Enter keeps the suggestion, a number sets it, 0 leaves it as
-   is. The installer shows the current values first and lists every change at
-   the end.
+1. Download `asciiglow-setup.exe` from
+   [Releases](https://github.com/Nibdi/asciiglow/releases/latest) and run it.
+   If SmartScreen warns about an unknown app, click "More info", then "Run
+   anyway". If Windows 11's Smart App Control blocks it, see the [FAQ](#faq).
+2. Pick a folder, or keep the one setup suggests
+   (`%LOCALAPPDATA%\Programs\asciiglow`). Setup needs no admin rights, so
+   Program Files cannot be used.
+3. Choose what setup should do:
+   - **Use ASCII Glow as my screensaver.** Your wait time and lock setting stay
+     as they are. If Windows has no wait time yet, it becomes 5 minutes. If the
+     display would turn off before the screensaver starts, setup makes that
+     time longer and tells you.
+   - **Download ffmpeg** (34 MB), needed for videos. Pictures work without it.
+     Not shown when ffmpeg is already installed.
 4. Put pictures and videos in `%USERPROFILE%\Pictures\Screensaver`. Until it
    has files, the built-in example clips and scenes play (only the scenes
    without ffmpeg).
 
-It installs to `%LOCALAPPDATA%\Programs\asciiglow` and adds "ASCII Glow
-Settings" to the Start menu. The wait time and lock can be
-changed later on its Screensaver page, which saves them into Windows' own
-screensaver settings.
+"ASCII Glow Settings" is in the Start menu. The wait time and lock are on its
+Screensaver page, which saves them into Windows' own screensaver settings.
 
 **Updating:** the settings check for a new version when they open and show a
 dot on the About tab. Press Update there; it downloads the new version,
-checks it, replaces the files and reopens the settings. The first version that
-has this button has to be installed the old way (run `install.cmd` from the
-new zip).
+checks it, replaces the files and reopens the settings. If you installed with
+`install.cmd` before 0.6.0, that works too; run `asciiglow-setup.exe` once to
+also get ASCII Glow in Windows' app list.
 
-**Uninstall:** run `uninstall.cmd`. It puts back the screensaver, wait time,
-display-off time and lock setting from before install, but leaves any of them
-you changed yourself since. Settings (`%APPDATA%\asciiglow`) and the cache and
-log (`%LOCALAPPDATA%\asciiglow`) are kept.
+**Uninstall:** Windows Settings > Apps > Installed apps > ASCII Glow. It puts
+back the screensaver, wait time, display-off time and lock setting from before
+install, but leaves any of them you changed yourself since. If setup installed
+ffmpeg, it asks whether to remove that too. Settings (`%APPDATA%\asciiglow`)
+and the cache and log (`%LOCALAPPDATA%\asciiglow`) are kept.
+
+`asciiglow-windows.zip` on the releases page is what the in-app update
+downloads. It also has the older `install.cmd` and `uninstall.cmd`.
 
 **Build from source:** with Rust installed, `cargo build --release`, then run
 `windows\install.cmd` (it picks up `target\release\asciiglow.exe`).

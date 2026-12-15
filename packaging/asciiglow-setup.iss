@@ -23,6 +23,7 @@ DisableWelcomePage=yes
 ; The folder is asked once; a later setup uses the same one.
 DisableDirPage=auto
 AllowUNCPath=no
+DirExistsWarning=no
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
 ArchiveExtraction=enhanced/nopassword
@@ -60,6 +61,7 @@ Source: "LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Type: files; Name: "{app}\asciiglow.scr.new"
 Type: files; Name: "{app}\asciiglow.scr.old"
 Type: files; Name: "{app}\asciiglow.exe.old"
+Type: dirifempty; Name: "{app}"
 
 [Icons]
 Name: "{userprograms}\ASCII Glow Settings"; Filename: "{app}\asciiglow.exe"; Parameters: "/c"; WorkingDir: "{app}"
@@ -109,6 +111,7 @@ begin
     DeleteFile(ExpandConstant('{app}\unins000.exe'));
     DeleteFile(ExpandConstant('{app}\unins000.dat'));
     DeleteFile(ExpandConstant('{app}\unins000.msg'));
+    DelTree(ExpandConstant('{app}\is-*.tmp'), False, True, False);
   end;
   Result := '';
 end;
@@ -201,11 +204,20 @@ begin
   end;
 end;
 
-{ Setup never asks for admin rights, so the folder must be one the user can write to. }
+function IsInside(Dir, Parent: String): Boolean;
+begin
+  Result := Pos(Lowercase(AddBackslash(Parent)), Lowercase(AddBackslash(Dir))) = 1;
+end;
+
+{ Setup never asks for admin rights, so the folder must be one the user can write to.
+  Program Files is refused even when setup was started as admin: the updates in
+  ASCII Glow Settings run as the normal user and would fail there. }
 function CanWriteTo(Dir: String): Boolean;
 var
   Test: String;
 begin
+  Result := False;
+  if IsInside(Dir, ExpandConstant('{commonpf64}')) or IsInside(Dir, ExpandConstant('{commonpf32}')) or IsInside(Dir, ExpandConstant('{win}')) then Exit;
   while not DirExists(Dir) and (ExtractFileDir(Dir) <> Dir) do Dir := ExtractFileDir(Dir);
   { Creating a folder is what setup does first, and may be refused where files are not. }
   Test := AddBackslash(Dir) + 'asciiglow-write-test';
@@ -227,7 +239,7 @@ function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
   if (CurPageID = wpSelectDir) and not CanWriteTo(WizardDirValue) then begin
-    SuppressibleMsgBox('You cannot install to this folder without admin rights:' + #13#10#13#10 + WizardDirValue + #13#10#13#10 +
+    SuppressibleMsgBox('ASCII Glow cannot be installed in this folder, because it needs admin rights:' + #13#10#13#10 + WizardDirValue + #13#10#13#10 +
       'Pick a folder of your own, or keep the one setup suggested.', mbError, MB_OK, IDOK);
     Result := False;
     Exit;

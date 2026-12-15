@@ -116,7 +116,7 @@ pub struct UiActions {
 pub const UPDATE_COMMAND: &str = "git pull && ./install.sh";
 
 /// What is planned, shown on the About page.
-pub const COMING_NEXT: &str = "Planned for 0.6: download clips from a link, with automatic splitting into shots. Later: X11 support on Linux, live wallpaper mode, your own animations.";
+pub const COMING_NEXT: &str = "Planned: download clips from a link, with automatic splitting into shots. Later: X11 support on Linux, live wallpaper mode, your own animations.";
 
 /// Accent red, used for the selected tab, filled sliders and the Save button.
 pub const ACCENT: egui::Color32 = egui::Color32::from_rgb(212, 32, 63);
