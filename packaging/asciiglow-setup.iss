@@ -163,8 +163,110 @@ begin
   RegWriteExpandStringValue(HKCU, 'Environment', 'Path', P);
 end;
 
+{ Browse opens Windows' own folder window instead of Inno Setup's folder tree.
+  The interfaces list every method up to the last one used, in Windows' order. }
+const
+  CLSID_FileOpenDialog = '{DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7}';
+  IID_ShellItem = '{43826D1E-E718-42EE-BC55-A1E261C37BFE}';
+  FOS_NOCHANGEDIR = $8;
+  FOS_PICKFOLDERS = $20;
+  FOS_FORCEFILESYSTEM = $40;
+  FOS_PATHMUSTEXIST = $800;
+  SIGDN_FILESYSPATH = $80058000;
+  S_CANCELLED = $800704C7;
+
+type
+  IShellItem = interface(IUnknown)
+    '{43826D1E-E718-42EE-BC55-A1E261C37BFE}'
+    procedure BindToHandler;
+    procedure GetParent;
+    function GetDisplayName(Kind: DWORD; out Name: NativeInt): HRESULT;
+  end;
+
+  IFileDialog = interface(IUnknown)
+    '{42F85136-DB7E-439C-85F1-E4075D135FC8}'
+    function Show(Owner: HWND): HRESULT;
+    procedure SetFileTypes;
+    procedure SetFileTypeIndex;
+    procedure GetFileTypeIndex;
+    procedure Advise;
+    procedure Unadvise;
+    function SetOptions(Options: DWORD): HRESULT;
+    procedure GetOptions;
+    procedure SetDefaultFolder;
+    function SetFolder(Item: IShellItem): HRESULT;
+    procedure GetFolder;
+    procedure GetCurrentSelection;
+    procedure SetFileName;
+    procedure GetFileName;
+    function SetTitle(Title: String): HRESULT;
+    procedure SetOkButtonLabel;
+    procedure SetFileNameLabel;
+    function GetResult(out Item: IShellItem): HRESULT;
+  end;
+
+function SHCreateItemFromParsingName(Path: String; Bind: NativeInt; var Iid: TGUID; out Item: IShellItem): HRESULT;
+  external 'SHCreateItemFromParsingName@shell32.dll stdcall';
+function lstrlenW(Text: NativeInt): Integer;
+  external 'lstrlenW@kernel32.dll stdcall';
+function lstrcpynW(Dest: String; Source: NativeInt; Max: Integer): NativeInt;
+  external 'lstrcpynW@kernel32.dll stdcall';
+procedure CoTaskMemFree(P: NativeInt);
+  external 'CoTaskMemFree@ole32.dll stdcall';
+
+{ The folder picked in Windows' folder window, '' when cancelled. Raises when it cannot open. }
+function PickFolder(Start: String): String;
+var
+  Dialog: IFileDialog;
+  Item: IShellItem;
+  Iid: TGUID;
+  Code: HRESULT;
+  Name: NativeInt;
+  Len: Integer;
+begin
+  Result := '';
+  Dialog := IFileDialog(CreateComObject(StringToGuid(CLSID_FileOpenDialog)));
+  OleCheck(Dialog.SetOptions(FOS_PICKFOLDERS or FOS_FORCEFILESYSTEM or FOS_PATHMUSTEXIST or FOS_NOCHANGEDIR));
+  Dialog.SetTitle('Where should ASCII Glow be installed?');
+  while not DirExists(Start) and (ExtractFileDir(Start) <> Start) do Start := ExtractFileDir(Start);
+  Iid := StringToGuid(IID_ShellItem);
+  if SHCreateItemFromParsingName(Start, 0, Iid, Item) = 0 then Dialog.SetFolder(Item);
+  Code := Dialog.Show(WizardForm.Handle);
+  if Code = HRESULT(S_CANCELLED) then Exit;
+  OleCheck(Code);
+  OleCheck(Dialog.GetResult(Item));
+  OleCheck(Item.GetDisplayName(SIGDN_FILESYSPATH, Name));
+  Len := lstrlenW(Name);
+  SetLength(Result, Len + 1);
+  lstrcpynW(Result, Name, Len + 1);
+  SetLength(Result, Len);
+  CoTaskMemFree(Name);
+end;
+
+var
+  OldBrowse: TNotifyEvent;
+
+procedure BrowseClick(Sender: TObject);
+var
+  Dir: String;
+begin
+  try
+    Dir := PickFolder(WizardDirValue);
+  except
+    Log('folder window: ' + GetExceptionMessage);
+    OldBrowse(Sender);
+    Exit;
+  end;
+  if Dir = '' then Exit;
+  { ASCII Glow gets a folder of its own in the one picked. }
+  if CompareText(ExtractFileName(Dir), 'asciiglow') <> 0 then Dir := AddBackslash(Dir) + 'asciiglow';
+  WizardForm.DirEdit.Text := Dir;
+end;
+
 procedure InitializeWizard;
 begin
+  OldBrowse := WizardForm.DirBrowseButton.OnClick;
+  WizardForm.DirBrowseButton.OnClick := @BrowseClick;
   { Icon: same space above, below and to the right, instead of filling the corner. }
   with WizardForm.WizardSmallBitmapImage do begin
     Stretch := True;
