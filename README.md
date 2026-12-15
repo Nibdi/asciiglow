@@ -57,7 +57,8 @@ lock screen.
    anyway". If Windows 11's Smart App Control blocks it, see the [FAQ](#faq).
 2. Pick a folder, or keep the one setup suggests
    (`%LOCALAPPDATA%\Programs\asciiglow`). Setup needs no admin rights, so
-   Program Files cannot be used.
+   Program Files cannot be used. To move ASCII Glow later, run setup again and
+   pick another folder.
 3. Choose what setup should do:
    - **Use ASCII Glow as my screensaver.** Your wait time and lock setting stay
      as they are. If Windows has no wait time yet, it becomes 5 minutes. If the

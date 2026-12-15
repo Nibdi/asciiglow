@@ -208,14 +208,20 @@ mod apply {
         matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
     }
 
+    /// The path may be a short one (ASCIIG~1.SCR), so look at the real name.
+    fn is_asciiglow(scr: &Path) -> bool {
+        scr.canonicalize().is_ok_and(|p| p.file_name().is_some_and(|n| n.eq_ignore_ascii_case("asciiglow.scr")))
+    }
+
     /// Makes ASCII Glow the screensaver. Ok(true) = the display-off time was raised.
     fn install() -> Result<bool, String> {
         let active = parse_scheme_guid(&run("powercfg", &["/getactivescheme"])?).ok_or("could not find the active power plan")?;
         let saved = std::fs::read_to_string(state_path()).ok().and_then(|t| parse_state(&t));
         let plan_exists = saved.as_ref().is_none_or(|s| display_off(&s.scheme).is_ok());
         let mut now = now()?;
-        // Already ours without a record: going back to it would point at a deleted file.
-        if same_file(Path::new(&now.scrnsave), &our_scr()?) {
+        // Already ours without a record, here or in the folder setup moves it from:
+        // going back to it would point at a deleted file.
+        if is_asciiglow(Path::new(&now.scrnsave)) {
             now.scrnsave.clear();
         }
         let plan = plan_install(saved, &now, &active, display_off(&active)?, plan_exists, &short_path(&our_scr()?));

@@ -20,8 +20,9 @@ ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
 DisableWelcomePage=yes
-; The folder is asked once; a later setup uses the same one.
-DisableDirPage=auto
+; Always asked, with the folder of an earlier install filled in. Picking another one
+; moves ASCII Glow (RemoveOldCopy).
+DisableDirPage=no
 AllowUNCPath=no
 DirExistsWarning=no
 DisableProgramGroupPage=yes
@@ -163,6 +164,50 @@ begin
   RegWriteExpandStringValue(HKCU, 'Environment', 'Path', P);
 end;
 
+var
+  OldDir: String;
+
+{ Where ASCII Glow is now, from setup or install.cmd; '' when it is not installed. }
+function FindOldDir: String;
+begin
+  Result := '';
+  if HasSetupInstall then
+    RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\asciiglow_is1', 'InstallLocation', Result)
+  else if FileExists(DefaultDir + '\asciiglow.scr') then
+    Result := DefaultDir;
+  Result := RemoveBackslashUnlessRoot(Result);
+end;
+
+function Moved: Boolean;
+begin
+  Result := (OldDir <> '') and (CompareText(OldDir, RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0);
+end;
+
+{ Windows starts the copy that is about to be removed. }
+function SaverIsOldCopy: Boolean;
+var
+  Saver, Old: String;
+begin
+  Old := OldDir + '\asciiglow.scr';
+  Result := Moved and RegQueryStringValue(HKCU, 'Control Panel\Desktop', 'SCRNSAVE.EXE', Saver)
+    and ((CompareText(Saver, Old) = 0) or (CompareText(Saver, GetShortName(Old)) = 0));
+end;
+
+{ Only our own files. Its uninstaller is not run: that would put the old settings back. }
+procedure RemoveOldCopy;
+begin
+  DeleteFile(OldDir + '\asciiglow.exe');
+  DeleteFile(OldDir + '\asciiglow.scr');
+  DeleteFile(OldDir + '\asciiglow.scr.new');
+  DeleteFile(OldDir + '\asciiglow.scr.old');
+  DeleteFile(OldDir + '\asciiglow.exe.old');
+  DeleteFile(OldDir + '\LICENSE');
+  DeleteFile(OldDir + '\unins000.exe');
+  DeleteFile(OldDir + '\unins000.dat');
+  DeleteFile(OldDir + '\unins000.msg');
+  RemoveDir(OldDir);
+end;
+
 { Browse opens Windows' own folder window instead of Inno Setup's folder tree.
   The interfaces list every method up to the last one used, in Windows' order. }
 const
@@ -265,6 +310,7 @@ end;
 
 procedure InitializeWizard;
 begin
+  OldDir := FindOldDir;
   OldBrowse := WizardForm.DirBrowseButton.OnClick;
   WizardForm.DirBrowseButton.OnClick := @BrowseClick;
   { Icon: same space above, below and to the right, instead of filling the corner. }
@@ -331,12 +377,6 @@ begin
   end;
 end;
 
-{ Installed with install.cmd before: update that copy instead of adding a second one. }
-function ShouldSkipPage(PageID: Integer): Boolean;
-begin
-  Result := (PageID = wpSelectDir) and not HasSetupInstall and FileExists(DefaultDir + '\asciiglow.scr');
-end;
-
 function NextButtonClick(CurPageID: Integer): Boolean;
 begin
   Result := True;
@@ -365,7 +405,7 @@ begin
       SaveStringToFile(FfHome + '\installed-by-asciiglow.txt', 'ASCII Glow setup put ffmpeg here.', False);
     end;
   end;
-  if WizardIsTaskSelected('saver') then begin
+  if WizardIsTaskSelected('saver') or SaverIsOldCopy then begin
     SaverFailed := not Exec(ExpandConstant('{app}\asciiglow.exe'), '--setup-apply', '', SW_HIDE, ewWaitUntilTerminated, Code);
     if not SaverFailed then begin
       Raised := Code = 10;
@@ -373,6 +413,7 @@ begin
     end;
     Log(Format('setup-apply: code %d', [Code]));
   end;
+  if Moved and not SaverIsOldCopy then RemoveOldCopy;
 end;
 
 procedure CurPageChanged(CurPageID: Integer);
