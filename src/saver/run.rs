@@ -18,7 +18,7 @@ use smithay_client_toolkit::reexports::calloop::EventLoop;
 use smithay_client_toolkit::reexports::calloop_wayland_source::WaylandSource;
 use smithay_client_toolkit::registry::{ProvidesRegistryState, RegistryState};
 use smithay_client_toolkit::seat::keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers, RawModifiers};
-use smithay_client_toolkit::seat::pointer::{PointerEvent, PointerEventKind, PointerHandler};
+use smithay_client_toolkit::seat::pointer::{PointerData, PointerEvent, PointerEventKind, PointerHandler};
 use smithay_client_toolkit::seat::{Capability, SeatHandler, SeatState};
 use smithay_client_toolkit::shell::wlr_layer::{
     Anchor, KeyboardInteractivity, Layer, LayerShell, LayerShellHandler, LayerSurface, LayerSurfaceConfigure,
@@ -102,6 +102,8 @@ struct Saver {
     shell: Shell,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     pointer: Option<wl_pointer::WlPointer>,
+    /// The pointer enter we last hid the mouse pointer for.
+    hidden_enter: Option<u32>,
     screens: Vec<Screen>,
     /// What each screen shows, so monitors avoid the same item.
     showing: Showing,
@@ -198,6 +200,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         shell,
         keyboard: None,
         pointer: None,
+        hidden_enter: None,
         screens: Vec::new(),
         showing: Showing::default(),
         next_serial: 0,
@@ -248,6 +251,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
             eprintln!("saver: Wayland error: {e}");
             break 1;
         }
+        saver.hide_pointer();
     };
     // Wayland objects (and the GPU surfaces on them) must go before the event
     // queue inside `event_loop`, which would otherwise drop first.
@@ -258,6 +262,18 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
 }
 
 impl Saver {
+    /// Hide the mouse pointer once per enter. Not done in `pointer_frame`:
+    /// when the saver opens under a still mouse, COSMIC sends the enter without
+    /// the frame event that `pointer_frame` waits for.
+    fn hide_pointer(&mut self) {
+        let Some(p) = &self.pointer else { return };
+        let enter = p.data::<PointerData<()>>().and_then(|d| d.latest_enter_serial());
+        if let Some(serial) = enter.filter(|_| enter != self.hidden_enter) {
+            p.set_cursor(serial, None, 0, 0);
+            self.hidden_enter = enter;
+        }
+    }
+
     fn add_screen(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
         let Some(info) = self.outputs.info(&output) else { return };
         let id = monitor_id(&info);
@@ -546,6 +562,7 @@ impl SeatHandler for Saver {
             if let Some(p) = self.pointer.take() {
                 p.release();
             }
+            self.hidden_enter = None;
         }
     }
     fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
@@ -591,11 +608,7 @@ impl PointerHandler for Saver {
             let close = match ev.kind {
                 PointerEventKind::Motion { .. } => self.dismiss.pointer(now, ev.position.0, ev.position.1),
                 PointerEventKind::Press { .. } | PointerEventKind::Axis { .. } => self.dismiss.press(now),
-                PointerEventKind::Enter { serial } => {
-                    // Hide the mouse pointer over the saver.
-                    if let Some(p) = &self.pointer {
-                        p.set_cursor(serial, None, 0, 0);
-                    }
+                PointerEventKind::Enter { .. } => {
                     self.dismiss.pointer(now, ev.position.0, ev.position.1);
                     false
                 }
