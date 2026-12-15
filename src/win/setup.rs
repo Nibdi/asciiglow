@@ -26,6 +26,27 @@ pub fn parse_args(args: &[String]) -> Option<Job> {
     }
 }
 
+/// `--setup-pick-folder <owner window> <result file> <start folder>`: the Browse button.
+/// Setup lets us open the folder window, as Inno Setup's dark mode paints white boxes
+/// in one that setup itself opens.
+#[derive(Debug, PartialEq)]
+pub struct PickArgs {
+    pub owner: isize,
+    pub result: std::path::PathBuf,
+    pub start: std::path::PathBuf,
+}
+
+pub fn parse_pick_args(args: &[String]) -> Option<PickArgs> {
+    match args {
+        [flag, owner, result, start] if flag == "--setup-pick-folder" => {
+            // Setup ends the folder in `\.` to keep its quotes right; components() drops that.
+            let start = std::path::Path::new(start).components().collect();
+            Some(PickArgs { owner: owner.parse().ok()?, result: result.into(), start })
+        }
+        _ => None,
+    }
+}
+
 /// Windows' screensaver values now; "" = not set.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Now {
@@ -130,6 +151,43 @@ pub fn install_location() -> Option<std::path::PathBuf> {
 #[cfg(windows)]
 pub fn set_listed_version(version: &str) -> Result<(), String> {
     super::reg::set(APP_KEY, "DisplayVersion", version)
+}
+
+/// Shows the folder window in front of setup and writes the folder picked to the result
+/// file. Exit code 0 = picked, 2 = cancelled, 1 = failed.
+#[cfg(windows)]
+pub fn pick_folder(args: &PickArgs) -> i32 {
+    use raw_window_handle::{DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle, Win32WindowHandle, WindowHandle};
+    use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+
+    struct Owner(std::num::NonZeroIsize);
+    impl HasWindowHandle for Owner {
+        fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+            // SAFETY: setup's window stays open while it waits for this process.
+            Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(Win32WindowHandle::new(self.0))) })
+        }
+    }
+    impl HasDisplayHandle for Owner {
+        fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+            Ok(DisplayHandle::windows())
+        }
+    }
+
+    // SAFETY: a plain value; without this the window is blurry on a scaled screen.
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+    let mut dialog = rfd::FileDialog::new().set_title("Where should ASCII Glow be installed?").set_directory(&args.start);
+    if let Some(owner) = std::num::NonZeroIsize::new(args.owner) {
+        dialog = dialog.set_parent(&Owner(owner));
+    }
+    let Some(dir) = dialog.pick_folder() else { return 2 };
+    // With a BOM, so Inno Setup reads it as UTF-8.
+    match std::fs::write(&args.result, format!("\u{feff}{}", dir.display())) {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("setup: could not write the folder: {e}");
+            1
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -306,6 +364,17 @@ mod tests {
         assert_eq!(a("--setup-restore"), Some(Job::Restore));
         assert_eq!(a("/c"), None);
         assert_eq!(parse_args(&[]), None);
+    }
+
+    #[test]
+    fn pick_args() {
+        let a = |s: &[&str]| parse_pick_args(&s.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let want = PickArgs { owner: 1234, result: r"C:\T\folder.txt".into(), start: r"C:\Åsa appar".into() };
+        assert_eq!(a(&["--setup-pick-folder", "1234", r"C:\T\folder.txt", r"C:\Åsa appar"]), Some(want));
+        assert_eq!(a(&["--setup-pick-folder", "1", "r", "/apps/."]).unwrap().start.as_os_str(), "/apps");
+        assert_eq!(a(&["--setup-pick-folder", "x", "a", "b"]), None);
+        assert_eq!(a(&["--setup-pick-folder", "1234"]), None);
+        assert_eq!(a(&["/c"]), None);
     }
 
     #[test]

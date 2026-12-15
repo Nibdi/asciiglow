@@ -54,6 +54,9 @@ fn main() {
             std::process::exit(update::windows::finish_update(pid, dir));
         }
         // Called by asciiglow-setup.exe and its uninstaller.
+        if let Some(pick) = win::setup::parse_pick_args(&args) {
+            std::process::exit(win::setup::pick_folder(&pick));
+        }
         if let Some(job) = win::setup::parse_args(&args) {
             std::process::exit(win::setup::run_job(job));
         }
