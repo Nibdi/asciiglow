@@ -14,7 +14,7 @@ use crate::show::{Show, Showing};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Fullscreen, Window, WindowId, WindowLevel};
 
@@ -352,6 +352,8 @@ impl ApplicationHandler for Saver {
                 None
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, .. } => self.dismiss.press(now).then(|| "a click".into()),
+            // Windows sends no mouse events for touch once winit has asked for touch events.
+            WindowEvent::Touch(t) if t.phase == TouchPhase::Started => self.dismiss.press(now).then(|| "a touch".into()),
             WindowEvent::MouseWheel { .. } => self.dismiss.press(now).then(|| "scrolling".into()),
             WindowEvent::CursorMoved { .. } if now.duration_since(self.unsettled_at) < QUIET_AFTER_CHANGE => {
                 self.dismiss.forget_anchor();
