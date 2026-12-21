@@ -84,6 +84,8 @@ pub struct Director {
     /// Time in the current phase.
     t: f32,
     content: Option<Content>,
+    /// The video frame shown now, unpacked, and its number.
+    frame: Option<(usize, Grid)>,
     particles: Vec<Particle>,
     leftovers: Vec<Particle>,
     /// Per-cell alpha while a video plays.
@@ -111,6 +113,7 @@ impl Director {
             phase: Phase::Idle,
             t: 0.0,
             content: None,
+            frame: None,
             particles: Vec::new(),
             leftovers: Vec::new(),
             cell_alpha: Vec::new(),
@@ -136,11 +139,11 @@ impl Director {
         self.timings.glyph_hold * (1.0 + k)
     }
 
-    fn first_frame(c: &Content) -> Option<&Grid> {
+    fn first_frame(c: &Content) -> Option<Grid> {
         match c {
-            Content::Still(g) => Some(g),
-            Content::Video(v) => v.frames.first(),
-            Content::Scene(s) => Some(s.grid()),
+            Content::Still(g) => Some(g.clone()),
+            Content::Video(v) => v.frame(0),
+            Content::Scene(s) => Some(s.grid().clone()),
         }
     }
 
@@ -181,7 +184,7 @@ impl Director {
         self.cell_hold = (0..first.cells.len()).map(|_| self.draw_hold()).collect();
         self.show_end = match &c {
             Content::Still(_) | Content::Scene(_) => self.timings.hold,
-            Content::Video(v) => v.frames.len() as f32 / v.fps.max(1) as f32,
+            Content::Video(v) => v.len() as f32 / v.fps.max(1) as f32,
         };
         if self.timings.fade.is_some() {
             for p in &mut particles {
@@ -193,6 +196,7 @@ impl Director {
             self.phase = Phase::Assemble;
         }
         self.particles = particles;
+        self.frame = matches!(c, Content::Video(_)).then_some((0, first));
         self.content = Some(c);
         self.t = 0.0;
     }
@@ -237,13 +241,21 @@ impl Director {
         matches!(self.content, Some(Content::Video(_) | Content::Scene(_)))
     }
 
-    /// The video frame for the current time, or the scene's last rendered frame.
+    /// Unpack the video frame for the current time. A damaged one leaves the last shown.
+    fn seek(&mut self) {
+        let Some(Content::Video(v)) = &self.content else { return };
+        let i = ((self.t * v.fps as f32) as usize).min(v.len().saturating_sub(1));
+        if self.frame.as_ref().is_none_or(|(shown, _)| *shown != i)
+            && let Some(g) = v.frame(i)
+        {
+            self.frame = Some((i, g));
+        }
+    }
+
+    /// The video frame `seek` found, or the scene's last rendered frame.
     fn video_frame(&self) -> Option<&Grid> {
         match &self.content {
-            Some(Content::Video(v)) => {
-                let i = ((self.t * v.fps as f32) as usize).min(v.frames.len().saturating_sub(1));
-                v.frames.get(i)
-            }
+            Some(Content::Video(_)) => self.frame.as_ref().map(|(_, g)| g),
             Some(Content::Scene(s)) => Some(s.grid()),
             _ => None,
         }
@@ -251,6 +263,7 @@ impl Director {
 
     fn begin_scatter(&mut self) {
         // A video's particles are rebuilt from the frame currently shown.
+        self.seek();
         if let Some(frame) = self.video_frame().cloned() {
             self.particles = frame
                 .cells
@@ -325,6 +338,7 @@ impl Director {
                     if let Some(Content::Scene(s)) = &mut self.content {
                         s.frame(self.t);
                     }
+                    self.seek();
                     let step = (dt / CELL_FADE).min(1.0);
                     let cells: Vec<Option<crate::grid::Cell>> =
                         self.video_frame().map(|g| g.cells.clone()).unwrap_or_default();
@@ -442,8 +456,8 @@ mod tests {
                 g.cells[11] = Some(Cell { glyph: if i % 2 == 0 { b'@' as u16 } else { b'#' as u16 }, rgb: [255, 128, 0] });
                 g
             })
-            .collect();
-        VideoGrids { fps: 10, frames, too_big: false, zoomed: false }
+            .collect::<Vec<_>>();
+        VideoGrids::pack(10, &frames)
     }
 
     fn glyphs_seen(t: Timings, steps: usize) -> std::collections::HashSet<u32> {
@@ -495,9 +509,9 @@ mod tests {
                 rows: 5,
                 cells: vec![Some(Cell { glyph: if i % 2 == 0 { b'@' as u16 } else { b'#' as u16 }, rgb: [255, 255, 255] }); 50],
             })
-            .collect();
+            .collect::<Vec<_>>();
         let mut d = Director::new(CW, CH, 10, 5, t, 7);
-        d.set_next(Content::Video(VideoGrids { fps: 40, frames, too_big: false, zoomed: false }));
+        d.set_next(Content::Video(VideoGrids::pack(40, &frames)));
         let mut first = vec![None; 50];
         let mut now = 0.0;
         for _ in 0..100 {
@@ -570,7 +584,7 @@ mod tests {
         // 2 s video: frames 0..9 = a, 10..19 = b
         let mut frames = vec![a; 10];
         frames.extend(vec![b; 10]);
-        let v = VideoGrids { fps: 10, frames, too_big: false, zoomed: false };
+        let v = VideoGrids::pack(10, &frames);
         let mut d = Director::new(CW, CH, 10, 5, F, 42);
         d.set_next(Content::Video(v));
         d.update(0.1);
@@ -666,7 +680,7 @@ mod tests {
     fn video_plays_frames_by_time() {
         let a = grid_with(&[(1, 1), (2, 2)]);
         let b = grid_with(&[(5, 3), (6, 4), (7, 4)]);
-        let v = VideoGrids { fps: 10, frames: vec![a.clone(), a, b.clone(), b], too_big: false, zoomed: false };
+        let v = VideoGrids::pack(10, &[a.clone(), a, b.clone(), b]);
         let mut d = director();
         d.set_next(Content::Video(v));
         d.update(T.assemble + 0.01);

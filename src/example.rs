@@ -77,7 +77,7 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         for p in ensure_examples(d.path()) {
             let grids = crate::video::convert_video(&p, &crate::video::tests::params(), 2.0, 10).unwrap();
-            assert!(!grids.frames.is_empty(), "{}", p.display());
+            assert!(grids.len() > 0, "{}", p.display());
         }
     }
 

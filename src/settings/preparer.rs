@@ -95,7 +95,7 @@ mod tests {
         let got = wait(&p, g);
         let last = got.last().expect("a result");
         assert_eq!(last.0, g);
-        assert!(!last.1.as_ref().unwrap().frames.is_empty());
+        assert!(last.1.as_ref().unwrap().len() > 0);
     }
 
     #[test]

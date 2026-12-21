@@ -3,16 +3,15 @@
 
 use crate::config::Config;
 use image::RgbImage;
-use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell {
     /// ASCII code of the ramp character, or a braille pattern U+2800..=U+28FF.
     pub glyph: u16,
     pub rgb: [u8; 3],
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Grid {
     pub cols: u32,
     pub rows: u32,

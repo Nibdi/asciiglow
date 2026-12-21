@@ -1,7 +1,7 @@
 //! Video to grid frames via an ffmpeg subprocess, and a background converter
 //! that fills the cache one video at a time at low priority.
 
-use crate::cache::{self, VideoGrids};
+use crate::cache::{self, pack_frame, VideoGrids};
 use crate::grid::{letterbox, to_grid, GridParams, Zoom};
 use image::RgbImage;
 use std::collections::{HashSet, VecDeque};
@@ -33,14 +33,18 @@ pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Re
     let frame_len = (bw * bh * 3) as usize;
     let mut buf = vec![0u8; frame_len];
     let mut head: Vec<RgbImage> = Vec::new();
+    // Packed at once: unpacked, a long video would fill the memory.
     let mut frames = Vec::new();
+    let mut decoded = false;
     let mut too_big: Option<bool> = None;
-    let convert = |img: &RgbImage, big: bool| {
-        if big {
-            to_grid(&letterbox(img, bw, bh, p.too_big_scale), p, true)
-        } else {
-            to_grid(img, p, false)
+    let mut add = |img: &RgbImage, big: bool| -> Result<(), String> {
+        let g = if big { to_grid(&letterbox(img, bw, bh, p.too_big_scale), p, true) } else { to_grid(img, p, false) };
+        decoded = true;
+        // Start on the first visible frame, so fade-ins from black still play.
+        if !frames.is_empty() || !g.is_empty() {
+            frames.push(pack_frame(&g).map_err(|e| e.to_string())?);
         }
+        Ok(())
     };
     loop {
         if stdout.read_exact(&mut buf).is_err() {
@@ -48,12 +52,12 @@ pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Re
         }
         let img = RgbImage::from_raw(bw, bh, buf.clone()).expect("frame size");
         match too_big {
-            Some(big) => frames.push(convert(&img, big)),
+            Some(big) => add(&img, big)?,
             None => {
                 head.push(img);
                 if head.len() == DECIDE_FRAMES {
                     let big = head.iter().any(|f| to_grid(f, p, false).coverage() > p.coverage_limit);
-                    frames.extend(head.drain(..).map(|f| convert(&f, big)));
+                    head.drain(..).try_for_each(|f| add(&f, big))?;
                     too_big = Some(big);
                 }
             }
@@ -61,7 +65,7 @@ pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Re
     }
     if too_big.is_none() {
         let big = head.iter().any(|f| to_grid(f, p, false).coverage() > p.coverage_limit);
-        frames.extend(head.drain(..).map(|f| convert(&f, big)));
+        head.drain(..).try_for_each(|f| add(&f, big))?;
         too_big = Some(big);
     }
     let status = child.wait().map_err(|e| e.to_string())?;
@@ -69,16 +73,17 @@ pub fn convert_video(path: &Path, p: &GridParams, max_secs: f32, fps: u32) -> Re
     if status.code() == Some(127) {
         return Err(FFMPEG_MISSING.to_string());
     }
-    if !status.success() || frames.is_empty() {
+    if !status.success() || !decoded {
         let msg = err.lines().last().unwrap_or("no frames decoded").to_string();
         return Err(format!("ffmpeg failed ({status}): {msg}"));
     }
-    // Start on the first visible frame, so fade-ins from black still play.
-    let Some(first) = frames.iter().position(|g| !g.is_empty()) else {
+    if frames.is_empty() {
         return Err("nothing above the brightness threshold in any frame".to_string());
-    };
-    frames.drain(..first);
-    Ok(VideoGrids { fps, frames, too_big: too_big.unwrap_or(false), zoomed })
+    }
+    let mut v = VideoGrids::new(fps, (p.cols, p.rows), frames);
+    v.too_big = too_big.unwrap_or(false);
+    v.zoomed = zoomed;
+    Ok(v)
 }
 
 /// Average over frames of the larger share of pixel rows whose outer strip
@@ -468,7 +473,7 @@ pub(crate) mod tests {
     fn auto_zoom_fills_when_content_hits_side() {
         let v = convert_video(&fixtures().join("edge.mp4"), &with_zoom(Zoom::Auto), 60.0, 30).unwrap();
         assert!(v.zoomed);
-        assert_eq!(min_col(&v.frames[0]), 0);
+        assert_eq!(min_col(&v.frame(0).unwrap()), 0);
     }
 
     #[test]
@@ -480,7 +485,7 @@ pub(crate) mod tests {
         });
         let v = rx.recv_timeout(std::time::Duration::from_secs(30)).expect("conversion hung").unwrap();
         assert!(v.zoomed);
-        assert_eq!(min_col(&v.frames[0]), 0);
+        assert_eq!(min_col(&v.frame(0).unwrap()), 0);
     }
 
     #[test]
@@ -499,23 +504,23 @@ pub(crate) mod tests {
     fn zoom_off_keeps_side_bars() {
         let v = convert_video(&fixtures().join("edge.mp4"), &with_zoom(Zoom::Off), 60.0, 30).unwrap();
         assert!(!v.zoomed);
-        assert!(min_col(&v.frames[0]) >= 2);
+        assert!(min_col(&v.frame(0).unwrap()) >= 2);
     }
 
     #[test]
     fn small_video_converts() {
         let v = convert_video(&fixtures().join("small.mp4"), &params(), 60.0, 30).unwrap();
         assert_eq!(v.fps, 30);
-        assert!((55..=65).contains(&v.frames.len()), "frames {}", v.frames.len());
+        assert!((55..=65).contains(&v.len()), "frames {}", v.len());
         assert!(!v.too_big);
-        assert!(v.frames[0].cells[(10 * 40 + 20) as usize].is_some());
+        assert!(v.frame(0).unwrap().cells[(10 * 40 + 20) as usize].is_some());
     }
 
     #[test]
     fn full_white_video_is_too_big() {
         let v = convert_video(&fixtures().join("full.mp4"), &params(), 60.0, 30).unwrap();
         assert!(v.too_big);
-        let g = &v.frames[0];
+        let g = &v.frame(0).unwrap();
         assert!(g.cells[0].is_none());
         assert!(g.cells[(10 * 40 + 20) as usize].is_some());
     }
@@ -523,7 +528,7 @@ pub(crate) mod tests {
     #[test]
     fn max_secs_limits_frames() {
         let v = convert_video(&fixtures().join("small.mp4"), &params(), 1.0, 30).unwrap();
-        assert!((28..=32).contains(&v.frames.len()), "frames {}", v.frames.len());
+        assert!((28..=32).contains(&v.len()), "frames {}", v.len());
     }
 
     #[test]
@@ -534,8 +539,8 @@ pub(crate) mod tests {
     #[test]
     fn leading_black_frames_are_trimmed() {
         let v = convert_video(&fixtures().join("fadein.mp4"), &params(), 60.0, 30).unwrap();
-        assert!(!v.frames[0].is_empty());
-        assert!((25..=35).contains(&v.frames.len()), "frames {}", v.frames.len());
+        assert!(!v.frame(0).unwrap().is_empty());
+        assert!((25..=35).contains(&v.len()), "frames {}", v.len());
     }
 
     #[test]

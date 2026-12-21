@@ -7,7 +7,6 @@ license = "MIT"
 edition = "2024"
 
 [dependencies]
-bincode = "1"
 bytemuck = { version = "1.25.2", features = ["derive"] }
 egui = { version = "0.38", features = ["default_fonts"] }
 egui-wgpu = "0.38"
