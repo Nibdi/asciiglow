@@ -122,7 +122,9 @@ pub fn run(cfg: Config) -> i32 {
         return 1;
     }
     // Surfaces before the device and windows.
+    let closing = Instant::now();
     drop(saver);
+    eprintln!("saver: graphics shut down in {} ms", closing.elapsed().as_millis());
     drop(lock);
     0
 }
@@ -380,6 +382,11 @@ impl ApplicationHandler for Saver {
                     eprintln!("saver:   {line}");
                 }
             }
+            // Hidden before the graphics shut down: that takes a moment, in which
+            // the picture would freeze and an old frame could show again.
+            for s in &self.screens {
+                s.window.set_visible(false);
+            }
             el.exit();
         }
     }
@@ -398,6 +405,9 @@ impl ApplicationHandler for Saver {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if el.exiting() {
+            return;
+        }
         let now = Instant::now();
         if now >= self.next_frame {
             self.draw(now);
