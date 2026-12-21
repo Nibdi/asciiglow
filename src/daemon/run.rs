@@ -2,7 +2,7 @@
 //! monitor), D-Bus inhibitors, and the saver child process.
 
 use super::gnome::{GnomeSample, IdleEdge, InhibitMix};
-use super::watch::{Action, Event, Watch, EXIT_NO_GPU, NORMAL_CLOSE};
+use super::watch::{Action, Event, Watch, EXIT_NO_GPU, INPUT_IGNORED, NORMAL_CLOSE};
 use crate::config::{self, Config};
 use crate::wl::Mode;
 use std::path::PathBuf;
@@ -150,6 +150,8 @@ fn saver_end(status: std::process::ExitStatus, sent_term: bool) -> Event {
 struct Core {
     watch: Watch,
     child: Option<Child>,
+    /// One message per `INPUT_IGNORED` line of the running saver.
+    notes: Option<mpsc::Receiver<()>>,
     /// The daemon sent the running saver SIGTERM.
     sent_term: bool,
 }
@@ -171,14 +173,18 @@ impl Core {
                 self.sent_term = false;
             }
         }
+        if let Some(notes) = &self.notes {
+            events.extend(notes.try_iter().map(|()| Event::InputIgnored));
+        }
         events.push(Event::Tick);
 
         for ev in events {
             for action in self.watch.handle(now, ev) {
                 match action {
                     Action::StartSaver => match spawn_saver() {
-                        Ok(c) => {
+                        Ok(mut c) => {
                             eprintln!("daemon: idle, starting the screensaver");
+                            self.notes = c.stdout.take().map(read_notes);
                             self.child = Some(c);
                         }
                         Err(e) => {
@@ -250,7 +256,7 @@ fn run_layer_shell(mut cfg: Config, mut reload: Reload) -> i32 {
     super::dbus::spawn_watch(tx);
 
     let mut state = State::default();
-    let mut core = Core { watch: Watch::new(cfg.lock_on_close, false), child: None, sent_term: false };
+    let mut core = Core { watch: Watch::new(cfg.lock_on_close, false), child: None, notes: None, sent_term: false };
 
     loop {
         // Wayland: flush, wait up to one tick for events, dispatch.
@@ -295,7 +301,7 @@ fn run_gnome(mut cfg: Config, mut reload: Reload) -> i32 {
     let (stx, srx) = mpsc::channel::<GnomeSample>();
     super::gnome::spawn_poll(stx);
 
-    let mut core = Core { watch: Watch::new(cfg.lock_on_close, true), child: None, sent_term: false };
+    let mut core = Core { watch: Watch::new(cfg.lock_on_close, true), child: None, notes: None, sent_term: false };
     let mut edge = IdleEdge::default();
     let mut mix = InhibitMix::default();
 
@@ -341,7 +347,22 @@ fn spawn_saver() -> std::io::Result<Child> {
     // "asciiglow --saver" in its command line to stop it.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::arg0(&mut cmd, "asciiglow");
-    cmd.args(["--saver", "--from-daemon"]).spawn()
+    cmd.args(["--saver", "--from-daemon"]).stdout(std::process::Stdio::piped()).spawn()
+}
+
+/// Reads the saver's notes on a thread that ends with the saver.
+fn read_notes(out: std::process::ChildStdout) -> mpsc::Receiver<()> {
+    use std::io::BufRead;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        // Read to the end even when nobody listens, so the saver never blocks.
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if line == INPUT_IGNORED {
+                let _ = tx.send(());
+            }
+        }
+    });
+    rx
 }
 
 /// The program to start as the saver. A package upgrade replaces the file this
@@ -479,5 +500,19 @@ mod tests {
     fn saver_exe_survives_binary_replacement() {
         assert_eq!(saver_exe().unwrap(), PathBuf::from("/proc/self/exe"));
         assert!(std::fs::metadata(saver_exe().unwrap()).is_ok());
+    }
+
+    #[test]
+    fn reads_the_savers_notes() {
+        let mut child = Command::new("sh")
+            .args(["-c", &format!("echo something else; echo '{INPUT_IGNORED}'")])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let notes = read_notes(child.stdout.take().unwrap());
+        assert_eq!(notes.recv_timeout(Duration::from_secs(5)), Ok(()));
+        // One note, and the reader ends with the saver.
+        assert_eq!(notes.recv_timeout(Duration::from_secs(5)), Err(mpsc::RecvTimeoutError::Disconnected));
+        let _ = child.wait();
     }
 }

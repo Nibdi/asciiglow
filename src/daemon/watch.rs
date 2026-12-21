@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 pub const NORMAL_CLOSE: i32 = 0;
 /// Exit code of a saver that found no usable GPU (adapter or device) and gave up.
 pub const EXIT_NO_GPU: i32 = 3;
+/// The line a saver writes to its stdout for `Event::InputIgnored`.
+pub const INPUT_IGNORED: &str = "input ignored";
 /// How long a saver may keep running after the compositor reports activity.
 const KILL_AFTER: Duration = Duration::from_secs(2);
 
@@ -18,6 +20,8 @@ pub enum Event {
     /// The saver exited with `EXIT_NO_GPU`: not a crash, so no lock, and no
     /// new try until the next idle period.
     SaverNoGpu,
+    /// The saver saw the input and is staying up on purpose (a small mouse bump).
+    InputIgnored,
     Tick,
 }
 
@@ -93,6 +97,13 @@ impl Watch {
                 self.running = false;
                 self.active_since = None;
                 self.no_gpu = true;
+                vec![]
+            }
+            Event::InputIgnored => {
+                // A saver we asked to stop has no say in it.
+                if !self.stop_on_active {
+                    self.active_since = None;
+                }
                 vec![]
             }
             Event::Tick => match self.active_since {
@@ -282,5 +293,29 @@ mod tests {
         }
         let mut w = Watch::new(true, false);
         assert!(w.handle(t, Event::Active).is_empty());
+    }
+
+    #[test]
+    fn input_the_saver_chose_to_ignore_does_not_kill_it() {
+        let t = Instant::now();
+        let mut w = Watch::new(true, false);
+        w.handle(t, Event::Idle);
+        w.handle(at(t, 60_000), Event::Active);
+        assert!(w.handle(at(t, 61_100), Event::InputIgnored).is_empty());
+        assert!(w.handle(at(t, 62_200), Event::Tick).is_empty());
+        // The backup still works for later input the saver misses.
+        w.handle(at(t, 300_000), Event::Idle);
+        w.handle(at(t, 400_000), Event::Active);
+        assert_eq!(w.handle(at(t, 402_100), Event::Tick), vec![Action::KillSaver]);
+    }
+
+    #[test]
+    fn a_saver_told_to_stop_is_killed_even_if_it_ignored_input() {
+        let t = Instant::now();
+        let mut w = Watch::new(false, true);
+        w.handle(t, Event::Idle);
+        assert_eq!(w.handle(at(t, 100), Event::Active), vec![Action::StopSaver]);
+        w.handle(at(t, 1100), Event::InputIgnored);
+        assert_eq!(w.handle(at(t, 2200), Event::Tick), vec![Action::KillSaver]);
     }
 }

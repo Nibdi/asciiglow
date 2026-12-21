@@ -3,10 +3,10 @@
 //! play the animation, the others are cleared to black once. Any real input
 //! closes it.
 
-use crate::dismiss::Dismiss;
+use crate::dismiss::{Dismiss, IgnoredInput};
 use crate::anim::Instance;
 use crate::config::{self, Config};
-use crate::daemon::watch::{EXIT_NO_GPU, NORMAL_CLOSE};
+use crate::daemon::watch::{EXIT_NO_GPU, INPUT_IGNORED, NORMAL_CLOSE};
 use crate::render::atlas::{Atlas, BRAILLE_FONT};
 use crate::render::Renderer;
 use crate::show::{Show, Showing};
@@ -110,6 +110,7 @@ struct Saver {
     next_serial: usize,
     gpu: Option<Gpu>,
     dismiss: Dismiss,
+    ignored: IgnoredInput,
     /// Set when input closed the saver; exit happens at this time.
     exit_at: Option<Instant>,
     start: Instant,
@@ -206,6 +207,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         next_serial: 0,
         gpu: None,
         dismiss: Dismiss::new(now),
+        ignored: IgnoredInput::default(),
         exit_at: None,
         start: now,
         last_frame: now,
@@ -252,6 +254,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
             break 1;
         }
         saver.hide_pointer();
+        saver.report_ignored();
     };
     // Wayland objects (and the GPU surfaces on them) must go before the event
     // queue inside `event_loop`, which would otherwise drop first.
@@ -271,6 +274,16 @@ impl Saver {
         if let Some(serial) = enter.filter(|_| enter != self.hidden_enter) {
             p.set_cursor(serial, None, 0, 0);
             self.hidden_enter = enter;
+        }
+    }
+
+    /// Tell the watcher, which reads our stdout, that input was ignored on
+    /// purpose. Not while closing: a saver stuck there must still be killed.
+    fn report_ignored(&mut self) {
+        if self.from_daemon && self.exit_at.is_none() && self.ignored.due(Instant::now()) {
+            use std::io::Write;
+            // The watcher may be gone; the saver then goes on alone.
+            let _ = writeln!(std::io::stdout(), "{INPUT_IGNORED}");
         }
     }
 
@@ -451,6 +464,15 @@ impl Saver {
         }
     }
 
+    /// Real input: `closes` decides whether it ends the saver.
+    fn input(&mut self, now: Instant, closes: impl FnOnce(&mut Dismiss, Instant) -> bool) {
+        if closes(&mut self.dismiss, now) {
+            self.close();
+        } else {
+            self.ignored.saw(now);
+        }
+    }
+
     /// Input closed the saver.
     fn close(&mut self) {
         if self.exit_at.is_some() {
@@ -582,9 +604,7 @@ impl KeyboardHandler for Saver {
     }
     fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: &wl_surface::WlSurface, _: u32) {}
     fn press_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {
-        if self.dismiss.press(Instant::now()) {
-            self.close();
-        }
+        self.input(Instant::now(), |d, now| d.press(now));
     }
     fn repeat_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
     fn release_key(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_keyboard::WlKeyboard, _: u32, _: KeyEvent) {}
@@ -605,17 +625,14 @@ impl PointerHandler for Saver {
     fn pointer_frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_pointer::WlPointer, events: &[PointerEvent]) {
         let now = Instant::now();
         for ev in events {
-            let close = match ev.kind {
-                PointerEventKind::Motion { .. } => self.dismiss.pointer(now, ev.position.0, ev.position.1),
-                PointerEventKind::Press { .. } | PointerEventKind::Axis { .. } => self.dismiss.press(now),
+            match ev.kind {
+                PointerEventKind::Motion { .. } => self.input(now, |d, now| d.pointer(now, ev.position.0, ev.position.1)),
+                PointerEventKind::Press { .. } | PointerEventKind::Axis { .. } => self.input(now, |d, now| d.press(now)),
+                // Sent when the saver opens under the pointer: not input.
                 PointerEventKind::Enter { .. } => {
                     self.dismiss.pointer(now, ev.position.0, ev.position.1);
-                    false
                 }
-                _ => false,
-            };
-            if close {
-                self.close();
+                _ => {}
             }
         }
     }
