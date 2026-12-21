@@ -175,6 +175,13 @@ fn normalize(mut c: Config) -> Config {
     c.edge_margin = c.edge_margin.clamp(0.0, 0.4);
     c.fade_width = c.fade_width.max(0.0);
     c.glyph_hold_secs = c.glyph_hold_secs.max(0.0);
+    // max before min: a "nan" in the file becomes the lower limit.
+    let secs = |v: f32, least: f32| v.max(least).min(3600.0);
+    c.hold_secs = secs(c.hold_secs, 0.1);
+    c.assemble_secs = secs(c.assemble_secs, 0.0);
+    c.scatter_secs = secs(c.scatter_secs, 0.0);
+    c.fade_secs = secs(c.fade_secs, 0.0);
+    c.max_video_secs = secs(c.max_video_secs, 1.0);
     c.glyph_hold_jitter = c.glyph_hold_jitter.clamp(0.0, 1.0);
     if c.ramp.chars().count() < 2 || !c.ramp.is_ascii() {
         c.ramp = DEFAULT_RAMP.to_string();
@@ -476,5 +483,21 @@ mod tests {
         fs::write(&p, "folder = \"~/X\"\n").unwrap();
         let home = std::env::var("HOME").unwrap();
         assert_eq!(load_or_create(&p).folder, PathBuf::from(home).join("X"));
+    }
+
+    #[test]
+    fn times_that_make_no_sense_are_corrected() {
+        for bad in ["-1.0", "nan", "inf", "-inf"] {
+            let text = format!("hold_secs = {bad}\nassemble_secs = {bad}\nscatter_secs = {bad}\nfade_secs = {bad}\nmax_video_secs = {bad}\n");
+            let c = normalized(&toml::from_str(&text).unwrap());
+            for v in [c.hold_secs, c.assemble_secs, c.scatter_secs, c.fade_secs, c.max_video_secs] {
+                assert!((0.0..=3600.0).contains(&v), "{bad} gave {v}");
+            }
+            assert!(c.hold_secs > 0.0 && c.max_video_secs > 0.0, "{bad}");
+        }
+        // Everything Settings can choose stays as it is.
+        let c = Config { hold_secs: 60.0, assemble_secs: 10.0, scatter_secs: 0.5, fade_secs: 0.05, max_video_secs: 300.0, ..Config::default() };
+        let n = normalized(&c);
+        assert_eq!((n.hold_secs, n.assemble_secs, n.scatter_secs, n.fade_secs, n.max_video_secs), (60.0, 10.0, 0.5, 0.05, 300.0));
     }
 }

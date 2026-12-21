@@ -31,7 +31,8 @@ pub fn scan(folder: &Path) -> Vec<MediaItem> {
     };
     let mut items: Vec<MediaItem> = rd
         .flatten()
-        .filter(|e| e.file_type().map(|t| t.is_file()).unwrap_or(false))
+        // Follows links, so linked files play too.
+        .filter(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.is_file()))
         .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| {
             let path = e.path();
@@ -150,5 +151,17 @@ mod tests {
         let own = vec![MediaItem { path: "/m/a.png".into(), kind: MediaKind::Image }];
         assert_eq!(with_fallback(own.clone(), &ex), own);
         assert!(with_fallback(Vec::new(), &[]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_follows_links_to_files() {
+        use std::os::unix::fs::symlink;
+        let (dir, elsewhere) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        fs::write(elsewhere.path().join("real.mp4"), b"x").unwrap();
+        symlink(elsewhere.path().join("real.mp4"), dir.path().join("a.mp4")).unwrap();
+        symlink(elsewhere.path().join("gone.mp4"), dir.path().join("broken.mp4")).unwrap();
+        symlink(elsewhere.path(), dir.path().join("folder.mp4")).unwrap();
+        assert_eq!(scan(dir.path()), vec![MediaItem { path: dir.path().join("a.mp4"), kind: MediaKind::Video }]);
     }
 }
