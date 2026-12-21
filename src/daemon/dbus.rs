@@ -48,6 +48,8 @@ fn busctl() -> std::process::Command {
         // Replies carry no interface: match them by the service that sends them.
         "--match=type='method_return',sender='org.freedesktop.ScreenSaver'",
         "--match=type='error',sender='org.freedesktop.ScreenSaver'",
+        // Nobody provides the service (Sway, niri): the bus itself refuses the call.
+        "--match=type='error',sender='org.freedesktop.DBus'",
         "--match=type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'",
     ]);
     c
@@ -237,5 +239,66 @@ mod tests {
     fn ignores_junk() {
         assert_eq!(parse_line("not json"), None);
         assert_eq!(parse_line("{}"), None);
+    }
+
+    /// A private message bus, ended when dropped.
+    struct PrivateBus(std::process::Child, String);
+
+    impl PrivateBus {
+        /// None when dbus-daemon is not installed.
+        fn start() -> Option<PrivateBus> {
+            use std::io::BufRead;
+            let mut child = std::process::Command::new("dbus-daemon")
+                .args(["--session", "--nofork", "--print-address=1"])
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .ok()?;
+            let mut address = String::new();
+            std::io::BufReader::new(child.stdout.take()?).read_line(&mut address).ok()?;
+            Some(PrivateBus(child, address.trim().to_string()))
+        }
+    }
+
+    impl Drop for PrivateBus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn a_refusal_by_the_bus_itself_is_seen() {
+        // Sway, niri: nothing provides org.freedesktop.ScreenSaver, so the bus
+        // answers the Inhibit call, not the service.
+        use std::io::BufRead;
+        let Some(bus) = PrivateBus::start() else {
+            eprintln!("skipped: no dbus-daemon");
+            return;
+        };
+        let mut monitor = busctl().env("DBUS_SESSION_BUS_ADDRESS", &bus.1).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let lines = std::io::BufReader::new(monitor.stdout.take().unwrap()).lines();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || lines.map_while(Result::ok).filter_map(|l| parse_line(&l)).for_each(|e| drop(tx.send(e))));
+        // Call until the monitor is up and reports a call, then look for its answer.
+        let mut seen = Vec::new();
+        let end = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < end && !seen.iter().any(|e| matches!(e, BusEvent::Inhibit { .. })) {
+            let _ = std::process::Command::new("busctl")
+                .args(["--user", "call", "org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "Inhibit", "ss", "player", "video"])
+                .env("DBUS_SESSION_BUS_ADDRESS", &bus.1)
+                .stderr(std::process::Stdio::null())
+                .status();
+            std::thread::sleep(Duration::from_millis(200));
+            seen.extend(rx.try_iter());
+        }
+        let _ = monitor.kill();
+        let _ = monitor.wait();
+        let call = seen.iter().find_map(|e| match e {
+            BusEvent::Inhibit { sender, serial, .. } => Some((sender.clone(), *serial)),
+            _ => None,
+        });
+        let (sender, serial) = call.expect("the monitor saw the call");
+        assert!(seen.contains(&BusEvent::Reply { dest: sender, reply_serial: serial, cookie: None }), "{seen:?}");
     }
 }
