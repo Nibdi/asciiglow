@@ -1,12 +1,17 @@
 //! D-Bus inhibitors: `busctl --user monitor` (systemd) prints matching bus
-//! messages as JSON lines; Inhibit/UnInhibit calls and departed senders are
-//! turned into `Inhibitors` updates.
+//! messages as JSON lines; Inhibit calls, their replies (which carry the
+//! cookie), UnInhibit calls and departed senders are turned into
+//! `Inhibitors` updates.
 
 /// One message the watcher cares about.
 #[derive(Debug, PartialEq)]
 pub enum BusEvent {
-    Inhibit { sender: String, app: String },
-    UnInhibit { sender: String },
+    /// `serial` is the call's own serial, which its reply names.
+    Inhibit { sender: String, serial: u64, app: String },
+    /// A reply from the screensaver service to a call from `dest`; `cookie`
+    /// is its first value if that is a number (an Inhibit reply).
+    Reply { dest: String, reply_serial: u64, cookie: Option<u32> },
+    UnInhibit { cookie: u32 },
     NameLost { name: String },
 }
 
@@ -15,10 +20,18 @@ pub fn parse_line(line: &str) -> Option<BusEvent> {
     let v: serde_json::Value = serde_json::from_str(line).ok()?;
     let data = v.get("payload")?.get("data")?.as_array()?;
     let text = |i: usize| data.get(i).and_then(|d| d.as_str()).map(str::to_string);
-    let sender = || v.get("sender").and_then(|s| s.as_str()).map(str::to_string);
-    match (v.get("type")?.as_str()?, v.get("member")?.as_str()?) {
-        ("method_call", "Inhibit") => Some(BusEvent::Inhibit { sender: sender()?, app: text(0).unwrap_or_default() }),
-        ("method_call", "UnInhibit") => Some(BusEvent::UnInhibit { sender: sender()? }),
+    let field = |k: &str| v.get(k).and_then(|s| s.as_str()).map(str::to_string);
+    let number = |k: &str| v.get(k).and_then(|n| n.as_u64());
+    let kind = v.get("type")?.as_str()?;
+    if kind == "method_return" || kind == "error" {
+        let cookie = if kind == "error" { None } else { data.first().and_then(|d| d.as_u64()).and_then(|c| u32::try_from(c).ok()) };
+        return Some(BusEvent::Reply { dest: field("destination")?, reply_serial: number("reply_cookie")?, cookie });
+    }
+    match (kind, v.get("member")?.as_str()?) {
+        ("method_call", "Inhibit") => {
+            Some(BusEvent::Inhibit { sender: field("sender")?, serial: number("cookie")?, app: text(0).unwrap_or_default() })
+        }
+        ("method_call", "UnInhibit") => Some(BusEvent::UnInhibit { cookie: u32::try_from(data.first()?.as_u64()?).ok()? }),
         // [name, old_owner, new_owner]: an empty new owner means the name is gone.
         ("signal", "NameOwnerChanged") if text(2)?.is_empty() => Some(BusEvent::NameLost { name: text(0)? }),
         _ => None,
@@ -32,6 +45,9 @@ fn busctl() -> std::process::Command {
         "monitor",
         "--json=short",
         "--match=interface='org.freedesktop.ScreenSaver'",
+        // Replies carry no interface: match them by the service that sends them.
+        "--match=type='method_return',sender='org.freedesktop.ScreenSaver'",
+        "--match=type='error',sender='org.freedesktop.ScreenSaver'",
         "--match=type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged'",
     ]);
     c
@@ -75,8 +91,11 @@ fn watch_loop(
                 if let Some(out) = child.stdout.take() {
                     for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
                         match parse_line(&line) {
-                            Some(BusEvent::Inhibit { sender, app }) => inhibitors.inhibit(&sender, &app),
-                            Some(BusEvent::UnInhibit { sender }) => inhibitors.uninhibit(&sender),
+                            Some(BusEvent::Inhibit { sender, serial, app }) => inhibitors.inhibit(&sender, serial, &app),
+                            Some(BusEvent::Reply { dest, reply_serial, cookie }) => {
+                                inhibitors.reply(&dest, reply_serial, cookie)
+                            }
+                            Some(BusEvent::UnInhibit { cookie }) => inhibitors.uninhibit(cookie),
                             Some(BusEvent::NameLost { name }) => inhibitors.name_lost(&name),
                             None => continue,
                         }
@@ -164,6 +183,8 @@ mod tests {
     }
 
     const SAMPLE: &str = include_str!("busctl_sample.jsonl");
+    const INHIBIT_SERIAL: u64 = 2;
+    const UNINHIBIT_COOKIE: u32 = 59;
 
     #[test]
     fn parses_captured_inhibit_pair() {
@@ -171,12 +192,45 @@ mod tests {
         assert_eq!(
             ev,
             vec![
-                BusEvent::Inhibit { sender: ":1.549".into(), app: "test-app".into() },
+                BusEvent::Inhibit { sender: ":1.549".into(), serial: INHIBIT_SERIAL, app: "test-app".into() },
                 BusEvent::NameLost { name: ":1.549".into() },
-                BusEvent::UnInhibit { sender: ":1.550".into() },
+                BusEvent::UnInhibit { cookie: UNINHIBIT_COOKIE },
                 BusEvent::NameLost { name: ":1.550".into() },
             ]
         );
+    }
+
+    const GAMEMODE: &str = include_str!("busctl_gamemode_sample.jsonl");
+
+    #[test]
+    fn parses_gamemode_capture() {
+        let ev: Vec<BusEvent> =
+            GAMEMODE.lines().filter_map(parse_line).filter(|e| !matches!(e, BusEvent::NameLost { .. })).collect();
+        assert_eq!(
+            ev,
+            vec![
+                BusEvent::Inhibit { sender: ":1.647".into(), serial: 2, app: "com.feralinteractive.GameMode".into() },
+                BusEvent::Reply { dest: ":1.647".into(), reply_serial: 2, cookie: Some(18) },
+                BusEvent::UnInhibit { cookie: 18 },
+                BusEvent::Reply { dest: ":1.648".into(), reply_serial: 2, cookie: None },
+            ]
+        );
+    }
+
+    /// The captured gamemoded session (Inhibit and UnInhibit from two
+    /// connections that both stay open) must hold the saver off and then
+    /// release it.
+    #[test]
+    fn gamemode_capture_releases() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let lines = GAMEMODE.to_string();
+        let fake = move || {
+            let mut c = std::process::Command::new("sh");
+            c.arg("-c").arg("printf '%s\\n' \"$LINES\"").env("LINES", &lines);
+            c
+        };
+        watch_loop(fake, tx, Duration::from_millis(10), Some(1));
+        assert_eq!(rx.try_iter().collect::<Vec<bool>>(), vec![true, false]);
     }
 
     #[test]
