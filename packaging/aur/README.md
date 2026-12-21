@@ -10,7 +10,7 @@ Repackages the release `.deb` for Arch. Files here:
 ## Checksum
 
 The `sha256sums` in the PKGBUILD is the checksum of the `.deb` asset of the
-GitHub release v0.5.0. For a new release, run `updpkgsums` in this folder (it
+GitHub release v0.6.0. For a new release, run `updpkgsums` in this folder (it
 downloads the release asset and rewrites `sha256sums`), then regenerate
 `.SRCINFO`.
 
@@ -27,7 +27,7 @@ Expected namcap warnings: implicit dependencies, and ffmpeg, wayland and vulkan-
 3. Copy `PKGBUILD`, `asciiglow-bin.install` and `.SRCINFO` into it.
 4. Check it builds: `makepkg -si` (and `namcap PKGBUILD *.pkg.tar.zst`).
 5. `git add PKGBUILD asciiglow-bin.install .SRCINFO`, commit
-   (`git commit -m "Initial import, 0.5.0"`), then `git push`.
+   (`git commit -m "Initial import, 0.6.0"`), then `git push`.
 
 ## Update for a new release
 
