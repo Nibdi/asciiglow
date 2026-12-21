@@ -27,9 +27,10 @@ pub enum PkexecOutcome {
 
 /// Reads pkexec's exit code. 127 means pkexec could not run the command; any other
 /// non-zero code (or none, when a signal ended it) is a failed install.
-pub fn pkexec_outcome(code: Option<i32>) -> PkexecOutcome {
+pub fn pkexec_outcome(manager: &Manager, code: Option<i32>) -> PkexecOutcome {
     match code {
         Some(0) => PkexecOutcome::Installed,
+        Some(c) if manager.also_installed.contains(&c) => PkexecOutcome::Installed,
         Some(126) => PkexecOutcome::Cancelled,
         _ => PkexecOutcome::Failed,
     }
@@ -72,20 +73,41 @@ fn shell_word(s: &str) -> String {
     }
 }
 
-/// The package manager for the file: its absolute path for pkexec (so a PATH entry
-/// cannot swap it) and the short name shown in the terminal hint.
-fn manager_command(kind: InstallKind) -> Option<(&'static str, &'static str)> {
+/// A program that installs a package file.
+#[derive(Debug, PartialEq)]
+pub struct Manager {
+    /// Its absolute path for pkexec, so a PATH entry cannot swap it.
+    path: &'static str,
+    /// The short name shown in the terminal hint.
+    shown: &'static str,
+    install_args: &'static [&'static str],
+    /// Exit codes other than 0 that mean "installed".
+    also_installed: &'static [i32],
+}
+
+const APT: Manager = Manager { path: "/usr/bin/apt-get", shown: "apt", install_args: &["install", "-y"], also_installed: &[] };
+const DNF: Manager = Manager { path: "/usr/bin/dnf", shown: "dnf", install_args: &["install", "-y"], also_installed: &[] };
+/// openSUSE. 102 and 103: installed, and a reboot or a restart of zypper is advised.
+const ZYPPER: Manager = Manager {
+    path: "/usr/bin/zypper",
+    shown: "zypper",
+    install_args: &["--non-interactive", "install", "--allow-unsigned-rpm"],
+    also_installed: &[102, 103],
+};
+
+/// The package manager for this kind of install. `exists`: whether a program is there.
+fn manager_for(kind: InstallKind, exists: impl Fn(&str) -> bool) -> Option<&'static Manager> {
     match kind {
-        InstallKind::Deb => Some(("/usr/bin/apt-get", "apt")),
-        InstallKind::Rpm => Some(("/usr/bin/dnf", "dnf")),
+        InstallKind::Deb => Some(&APT),
+        InstallKind::Rpm if exists(ZYPPER.path) => Some(&ZYPPER),
+        InstallKind::Rpm => Some(&DNF),
         _ => None,
     }
 }
 
 /// What went wrong plus the command the user can run by hand instead.
-fn failure_message(kind: InstallKind, file: &Path, detail: &str) -> String {
-    let manager = manager_command(kind).map_or("apt", |(_, shown)| shown);
-    format!("{detail}. Run this in a terminal: sudo {manager} install {}", shell_word(&file.to_string_lossy()))
+fn failure_message(manager: &Manager, file: &Path, detail: &str) -> String {
+    format!("{detail}. Run this in a terminal: sudo {} install {}", manager.shown, shell_word(&file.to_string_lossy()))
 }
 
 fn exit_detail(code: Option<i32>) -> String {
@@ -221,12 +243,11 @@ pub fn clean_work_dirs() {
 /// running and opens Settings on the new version. Does not return `Relaunching` until
 /// the new Settings was started.
 pub fn install(kind: InstallKind, file: &Path, release: &Release) -> Result<InstallOutcome, String> {
-    let (manager, _) = manager_command(kind).ok_or("this copy cannot update itself")?;
+    let manager = manager_for(kind, |p| Path::new(p).exists()).ok_or("this copy cannot update itself")?;
     let file: PathBuf = std::path::absolute(file).map_err(|e| format!("bad file path: {e}"))?;
     let status = match Command::new("pkexec")
-        .arg(manager)
-        .arg("install")
-        .arg("-y")
+        .arg(manager.path)
+        .args(manager.install_args)
         .arg(&file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -235,13 +256,13 @@ pub fn install(kind: InstallKind, file: &Path, release: &Release) -> Result<Inst
     {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(failure_message(kind, &file, "the password dialog (pkexec) is not installed"));
+            return Err(failure_message(manager, &file, "the password dialog (pkexec) is not installed"));
         }
-        Err(e) => return Err(failure_message(kind, &file, &format!("could not start pkexec ({e})"))),
+        Err(e) => return Err(failure_message(manager, &file, &format!("could not start pkexec ({e})"))),
     };
-    match pkexec_outcome(status.code()) {
+    match pkexec_outcome(manager, status.code()) {
         PkexecOutcome::Cancelled => return Ok(InstallOutcome::Cancelled),
-        PkexecOutcome::Failed => return Err(failure_message(kind, &file, &exit_detail(status.code()))),
+        PkexecOutcome::Failed => return Err(failure_message(manager, &file, &exit_detail(status.code()))),
         PkexecOutcome::Installed => {}
     }
 
@@ -264,11 +285,11 @@ mod tests {
 
     #[test]
     fn pkexec_codes() {
-        assert_eq!(pkexec_outcome(Some(0)), PkexecOutcome::Installed);
-        assert_eq!(pkexec_outcome(Some(126)), PkexecOutcome::Cancelled);
-        assert_eq!(pkexec_outcome(Some(127)), PkexecOutcome::Failed);
-        assert_eq!(pkexec_outcome(Some(1)), PkexecOutcome::Failed);
-        assert_eq!(pkexec_outcome(None), PkexecOutcome::Failed);
+        assert_eq!(pkexec_outcome(&APT, Some(0)), PkexecOutcome::Installed);
+        assert_eq!(pkexec_outcome(&APT, Some(126)), PkexecOutcome::Cancelled);
+        assert_eq!(pkexec_outcome(&APT, Some(127)), PkexecOutcome::Failed);
+        assert_eq!(pkexec_outcome(&APT, Some(1)), PkexecOutcome::Failed);
+        assert_eq!(pkexec_outcome(&APT, None), PkexecOutcome::Failed);
     }
 
     fn fake_proc(entries: &[(&str, &[u8])]) -> tempfile::TempDir {
@@ -318,12 +339,12 @@ mod tests {
     fn failure_text_carries_the_manual_command() {
         let file = Path::new("/tmp/asciiglow-update-0.6.0/asciiglow_0.6.0-1_amd64.deb");
         assert_eq!(
-            failure_message(InstallKind::Deb, file, &exit_detail(Some(100))),
+            failure_message(&APT, file, &exit_detail(Some(100))),
             "the install failed (exit code 100). Run this in a terminal: sudo apt install /tmp/asciiglow-update-0.6.0/asciiglow_0.6.0-1_amd64.deb"
         );
         let rpm = Path::new("/tmp/x/asciiglow-0.6.0-1.x86_64.rpm");
         assert_eq!(
-            failure_message(InstallKind::Rpm, rpm, &exit_detail(Some(127))),
+            failure_message(&DNF, rpm, &exit_detail(Some(127))),
             "the install could not start (exit code 127). Run this in a terminal: sudo dnf install /tmp/x/asciiglow-0.6.0-1.x86_64.rpm"
         );
         assert_eq!(exit_detail(None), "the install failed");
@@ -366,5 +387,31 @@ mod tests {
         assert!(!wait_for_lock_free(&path, Duration::from_millis(300)));
         drop(holder);
         assert!(wait_for_lock_free(&path, Duration::from_millis(300)));
+    }
+
+    #[test]
+    fn rpm_systems_use_the_manager_they_have() {
+        let with = |have: &'static [&'static str]| move |p: &str| have.contains(&p);
+        assert_eq!(manager_for(InstallKind::Rpm, with(&["/usr/bin/dnf"])), Some(&DNF));
+        assert_eq!(manager_for(InstallKind::Rpm, with(&["/usr/bin/zypper"])), Some(&ZYPPER));
+        // openSUSE with dnf added: its own manager.
+        assert_eq!(manager_for(InstallKind::Rpm, with(&["/usr/bin/dnf", "/usr/bin/zypper"])), Some(&ZYPPER));
+        assert_eq!(manager_for(InstallKind::Rpm, with(&[])), Some(&DNF));
+        assert_eq!(manager_for(InstallKind::Deb, with(&["/usr/bin/zypper"])), Some(&APT));
+        assert_eq!(manager_for(InstallKind::LinuxSource, with(&["/usr/bin/dnf"])), None);
+        assert_eq!(ZYPPER.install_args, ["--non-interactive", "install", "--allow-unsigned-rpm"]);
+        assert_eq!(
+            failure_message(&ZYPPER, Path::new("/tmp/x/a.rpm"), "the install failed"),
+            "the install failed. Run this in a terminal: sudo zypper install /tmp/x/a.rpm"
+        );
+    }
+
+    #[test]
+    fn zypper_asking_for_a_restart_is_an_installed_package() {
+        for code in [102, 103] {
+            assert_eq!(pkexec_outcome(&ZYPPER, Some(code)), PkexecOutcome::Installed);
+            assert_eq!(pkexec_outcome(&APT, Some(code)), PkexecOutcome::Failed);
+        }
+        assert_eq!(pkexec_outcome(&ZYPPER, Some(104)), PkexecOutcome::Failed);
     }
 }
