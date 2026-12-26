@@ -1,8 +1,8 @@
 //! Animation director: particles assemble an item, show it, scatter, and the
 //! lingering ones become start positions for the next item.
 
-use crate::cache::VideoGrids;
-use crate::grid::Grid;
+use crate::cache::{Unpacker, VideoGrids};
+use crate::grid::{Cell, Grid};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -11,10 +11,18 @@ use rand::{RngExt, SeedableRng};
 pub struct Instance {
     /// Cell top-left in pixels.
     pub pos: [f32; 2],
-    pub color: [f32; 4],
-    /// ASCII code.
-    pub glyph: u32,
-    pub _pad: [u32; 3],
+    /// Red, green, blue; the fourth is unused.
+    pub rgb: [u8; 4],
+    /// ASCII code or braille pattern.
+    pub glyph: u16,
+    /// 0 to 65535.
+    pub alpha: u16,
+}
+
+impl Instance {
+    pub fn new(pos: [f32; 2], [r, g, b]: [u8; 3], alpha: f32, glyph: u16) -> Instance {
+        Instance { pos, rgb: [r, g, b, 0], glyph, alpha: (alpha.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16 }
+    }
 }
 
 pub enum Content {
@@ -52,7 +60,7 @@ struct Particle {
     target: [f32; 2],
     vel: [f32; 2],
     glyph: u16,
-    color: [f32; 3],
+    rgb: [u8; 3],
     alpha: f32,
     delay: f32,
     linger: bool,
@@ -66,12 +74,15 @@ const CELL_FADE: f32 = 0.1;
 const LINGER_SHARE: f64 = 0.15;
 const LINGER_ALPHA: f32 = 0.3;
 
-fn ease_out_cubic(u: f32) -> f32 {
-    1.0 - (1.0 - u).powi(3)
+/// A hold time within glyph_hold * (1 +- glyph_jitter).
+fn draw_hold(rng: &mut StdRng, t: &Timings) -> f32 {
+    let j = t.glyph_jitter.clamp(0.0, 1.0);
+    let k = if j > 0.0 { rng.random_range(-j..=j) } else { 0.0 };
+    t.glyph_hold * (1.0 + k)
 }
 
-fn rgb_f(c: [u8; 3]) -> [f32; 3] {
-    [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0]
+fn ease_out_cubic(u: f32) -> f32 {
+    1.0 - (1.0 - u).powi(3)
 }
 
 pub struct Director {
@@ -86,12 +97,13 @@ pub struct Director {
     content: Option<Content>,
     /// The video frame shown now, unpacked, and its number.
     frame: Option<(usize, Grid)>,
+    unpacker: Unpacker,
     particles: Vec<Particle>,
     leftovers: Vec<Particle>,
     /// Per-cell alpha while a video plays.
     cell_alpha: Vec<f32>,
     /// Last occupied content of each cell, so fading-out cells keep their look.
-    cell_last: Vec<Option<crate::grid::Cell>>,
+    cell_last: Vec<Option<Cell>>,
     /// Letter currently shown per video cell (0 = none yet) and when it last changed.
     cell_glyph: Vec<u16>,
     cell_changed: Vec<f32>,
@@ -114,6 +126,7 @@ impl Director {
             t: 0.0,
             content: None,
             frame: None,
+            unpacker: Unpacker::default(),
             particles: Vec::new(),
             leftovers: Vec::new(),
             cell_alpha: Vec::new(),
@@ -132,17 +145,13 @@ impl Director {
         [c as f32 * self.cell_w, r as f32 * self.cell_h]
     }
 
-    /// A hold time within glyph_hold * (1 +- glyph_jitter).
-    fn draw_hold(&mut self) -> f32 {
-        let j = self.timings.glyph_jitter.clamp(0.0, 1.0);
-        let k = if j > 0.0 { self.rng.random_range(-j..=j) } else { 0.0 };
-        self.timings.glyph_hold * (1.0 + k)
-    }
-
     fn first_frame(c: &Content) -> Option<Grid> {
         match c {
             Content::Still(g) => Some(g.clone()),
-            Content::Video(v) => v.frame(0),
+            Content::Video(v) => {
+                let mut g = Grid { cols: 0, rows: 0, cells: Vec::new() };
+                Unpacker::default().unpack(v, 0, &mut g).then_some(g)
+            }
             Content::Scene(s) => Some(s.grid().clone()),
         }
     }
@@ -170,7 +179,7 @@ impl Director {
                 target: self.cell_pos(idx),
                 vel: [0.0, 0.0],
                 glyph: cell.glyph,
-                color: rgb_f(cell.rgb),
+                rgb: cell.rgb,
                 alpha: 0.0,
                 delay: self.rng.random_range(0.0..=0.4 * self.timings.assemble),
                 linger: false,
@@ -181,7 +190,7 @@ impl Director {
         self.cell_last = first.cells.clone();
         self.cell_glyph = first.cells.iter().map(|c| c.map_or(0, |c| c.glyph)).collect();
         self.cell_changed = vec![0.0; first.cells.len()];
-        self.cell_hold = (0..first.cells.len()).map(|_| self.draw_hold()).collect();
+        self.cell_hold = (0..first.cells.len()).map(|_| draw_hold(&mut self.rng, &self.timings)).collect();
         self.show_end = match &c {
             Content::Still(_) | Content::Scene(_) => self.timings.hold,
             Content::Video(v) => v.len() as f32 / v.fps.max(1) as f32,
@@ -245,10 +254,11 @@ impl Director {
     fn seek(&mut self) {
         let Some(Content::Video(v)) = &self.content else { return };
         let i = ((self.t * v.fps as f32) as usize).min(v.len().saturating_sub(1));
-        if self.frame.as_ref().is_none_or(|(shown, _)| *shown != i)
-            && let Some(g) = v.frame(i)
+        if let Some((shown, g)) = &mut self.frame
+            && *shown != i
+            && self.unpacker.unpack(v, i, g)
         {
-            self.frame = Some((i, g));
+            *shown = i;
         }
     }
 
@@ -278,7 +288,7 @@ impl Director {
                         target: pos,
                         vel: [0.0, 0.0],
                         glyph: c.glyph,
-                        color: rgb_f(c.rgb),
+                        rgb: c.rgb,
                         alpha: self.cell_alpha.get(idx).copied().unwrap_or(1.0),
                         delay: 0.0,
                         linger: false,
@@ -340,21 +350,25 @@ impl Director {
                     }
                     self.seek();
                     let step = (dt / CELL_FADE).min(1.0);
-                    let cells: Vec<Option<crate::grid::Cell>> =
-                        self.video_frame().map(|g| g.cells.clone()).unwrap_or_default();
                     let t = self.t;
-                    for (idx, cell) in cells.into_iter().enumerate() {
-                        let goal = if cell.is_some() { 1.0 } else { 0.0 };
-                        let a = &mut self.cell_alpha[idx];
-                        *a += (goal - *a).clamp(-step, step);
-                        if let Some(c) = cell {
-                            self.cell_last[idx] = cell;
-                            let shown = self.cell_glyph[idx];
-                            if shown == 0 || (c.glyph != shown && t - self.cell_changed[idx] >= self.cell_hold[idx]) {
-                                self.cell_glyph[idx] = c.glyph;
-                                self.cell_changed[idx] = t;
-                                self.cell_hold[idx] = self.draw_hold();
-                            }
+                    let cells = match (&self.content, &self.frame) {
+                        (Some(Content::Scene(s)), _) => &s.grid().cells,
+                        (_, Some((_, g))) => &g.cells,
+                        _ => return,
+                    };
+                    let state = self.cell_alpha.iter_mut().zip(&mut self.cell_last).zip(&mut self.cell_glyph);
+                    let holds = self.cell_changed.iter_mut().zip(&mut self.cell_hold);
+                    for ((cell, ((a, last), shown)), (changed, hold)) in cells.iter().zip(state).zip(holds) {
+                        let Some(c) = cell else {
+                            *a = (*a - step).max(0.0);
+                            continue;
+                        };
+                        *a = (*a + step).min(1.0);
+                        *last = *cell;
+                        if c.glyph != *shown && (*shown == 0 || t - *changed >= *hold) {
+                            *shown = c.glyph;
+                            *changed = t;
+                            *hold = draw_hold(&mut self.rng, &self.timings);
                         }
                     }
                 } else {
@@ -395,27 +409,21 @@ impl Director {
 
     /// Append this frame's glyph instances to `out`.
     pub fn instances(&self, out: &mut Vec<Instance>) {
-        let inst = |pos: [f32; 2], c: [f32; 3], a: f32, glyph: u16| Instance {
-            pos,
-            color: [c[0], c[1], c[2], a],
-            glyph: glyph as u32,
-            _pad: [0; 3],
-        };
-        for p in &self.leftovers {
-            out.push(inst(p.pos, p.color, p.alpha, p.glyph));
-        }
+        let particle = |p: &Particle, a: f32| Instance::new(p.pos, p.rgb, a, p.glyph);
+        out.extend(self.leftovers.iter().map(|p| particle(p, p.alpha)));
         match self.phase {
             Phase::Idle => {}
             Phase::Show if self.animated() => {
                 let env = self.envelope();
-                for (idx, (a, last)) in self.cell_alpha.iter().zip(&self.cell_last).enumerate() {
-                    if let (true, Some(c)) = (*a * env > 0.001, last) {
-                        let glyph = match self.cell_glyph[idx] {
-                            0 => c.glyph,
-                            g => g,
-                        };
-                        out.push(inst(self.cell_pos(idx), rgb_f(c.rgb), *a * env, glyph));
-                    }
+                let cols = self.cols.max(1) as usize;
+                let rows = self.cell_alpha.chunks(cols).zip(self.cell_last.chunks(cols)).zip(self.cell_glyph.chunks(cols));
+                for (r, ((alphas, lasts), glyphs)) in rows.enumerate() {
+                    let y = r as f32 * self.cell_h;
+                    out.extend(alphas.iter().zip(lasts).zip(glyphs).enumerate().filter_map(|(i, ((a, last), glyph))| {
+                        let a = a * env;
+                        // A cell that was ever lit has a letter in `glyph`.
+                        last.filter(|_| a > 0.001).map(|c| Instance::new([i as f32 * self.cell_w, y], c.rgb, a, *glyph))
+                    }));
                 }
             }
             Phase::Show => {
@@ -426,15 +434,11 @@ impl Director {
                 }
                 for p in &self.particles {
                     let a = if p.flicker > 0.0 { 0.5 } else { breathe };
-                    out.push(inst(p.pos, p.color, a * env, p.glyph));
+                    out.push(particle(p, a * env));
                 }
             }
             Phase::Assemble | Phase::Scatter => {
-                for p in &self.particles {
-                    if p.alpha > 0.001 {
-                        out.push(inst(p.pos, p.color, p.alpha, p.glyph));
-                    }
-                }
+                out.extend(self.particles.iter().filter(|p| p.alpha > 0.001).map(|p| particle(p, p.alpha)));
             }
         }
     }
@@ -443,7 +447,6 @@ impl Director {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::grid::Cell;
 
     const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: None, glyph_hold: 0.0, glyph_jitter: 0.0 };
     const F: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: Some(0.5), glyph_hold: 0.0, glyph_jitter: 0.0 };
@@ -460,7 +463,7 @@ mod tests {
         VideoGrids::pack(10, &frames)
     }
 
-    fn glyphs_seen(t: Timings, steps: usize) -> std::collections::HashSet<u32> {
+    fn glyphs_seen(t: Timings, steps: usize) -> std::collections::HashSet<u16> {
         let mut d = Director::new(CW, CH, 10, 5, t, 42);
         d.set_next(Content::Video(flicker_video()));
         let mut seen = std::collections::HashSet::new();
@@ -482,9 +485,9 @@ mod tests {
         d.set_next(Content::Scene(Scene::new(SceneKind::Plasma, &p, 1)));
         assert_eq!(d.phase(), Phase::Show);
         d.update(1.0);
-        let a: Vec<[f32; 4]> = collect(&d).iter().map(|i| i.color).collect();
+        let a: Vec<[u8; 4]> = collect(&d).iter().map(|i| i.rgb).collect();
         d.update(1.0);
-        let b: Vec<[f32; 4]> = collect(&d).iter().map(|i| i.color).collect();
+        let b: Vec<[u8; 4]> = collect(&d).iter().map(|i| i.rgb).collect();
         assert!(!a.is_empty() && a != b, "the scene moves while it shows");
         for _ in 0..9 {
             d.update(1.0);
@@ -518,7 +521,7 @@ mod tests {
             d.update(0.01);
             now += 0.01;
             for (k, i) in collect(&d).iter().enumerate() {
-                if i.glyph != b'@' as u32 && first[k].is_none() {
+                if i.glyph != b'@' as u16 && first[k].is_none() {
                     first[k] = Some(now);
                 }
             }
@@ -549,7 +552,7 @@ mod tests {
     }
 
     fn alphas(d: &Director) -> Vec<f32> {
-        collect(d).iter().map(|i| i.color[3]).collect()
+        collect(d).iter().map(|i| i.alpha()).collect()
     }
 
     #[test]
@@ -562,7 +565,7 @@ mod tests {
         let mut got: Vec<[f32; 2]> = inst.iter().map(|i| i.pos).collect();
         got.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(got, positions(&SEVEN));
-        assert!(inst.iter().all(|i| (i.color[3] - 0.5).abs() < 0.06), "{:?}", alphas(&d));
+        assert!(inst.iter().all(|i| (i.alpha() - 0.5).abs() < 0.06), "{:?}", alphas(&d));
     }
 
     #[test]
@@ -592,7 +595,7 @@ mod tests {
         let inst = collect(&d);
         assert_eq!(inst.len(), 1);
         assert_eq!(inst[0].pos, [5.0 * CW, 3.0 * CH]);
-        assert!((inst[0].color[3] - 0.3).abs() < 0.06, "{}", inst[0].color[3]);
+        assert!((inst[0].alpha() - 0.3).abs() < 0.06, "{}", inst[0].alpha());
         d.update(0.2);
         assert!(d.wants_next());
     }
@@ -608,6 +611,12 @@ mod tests {
         d.update(0.3);
         assert!(d.wants_next());
     }
+    impl Instance {
+        fn alpha(&self) -> f32 {
+            self.alpha as f32 / 65535.0
+        }
+    }
+
     const CW: f32 = 12.0;
     const CH: f32 = 20.0;
 
@@ -652,7 +661,7 @@ mod tests {
         for (g, w) in got.iter().zip(&want) {
             assert!((g[0] - w[0]).abs() < 0.5 && (g[1] - w[1]).abs() < 0.5, "{g:?} vs {w:?}");
         }
-        assert!(inst.iter().all(|i| i.color[3] > 0.95));
+        assert!(inst.iter().all(|i| i.alpha() > 0.95));
     }
 
     #[test]
@@ -673,7 +682,7 @@ mod tests {
         assert!(!d.wants_next());
         d.update(T.scatter + 0.01);
         assert!(d.wants_next());
-        assert!(collect(&d).iter().all(|i| i.color[3] <= 0.31));
+        assert!(collect(&d).iter().all(|i| i.alpha() <= 0.31));
     }
 
     #[test]
@@ -687,7 +696,7 @@ mod tests {
         assert_eq!(d.phase(), Phase::Show);
         d.update(0.35);
         assert_eq!(d.phase(), Phase::Show);
-        let mut got: Vec<[f32; 2]> = collect(&d).iter().filter(|i| i.color[3] > 0.01).map(|i| i.pos).collect();
+        let mut got: Vec<[f32; 2]> = collect(&d).iter().filter(|i| i.alpha() > 0.01).map(|i| i.pos).collect();
         got.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(got, positions(&[(5, 3), (6, 4), (7, 4)]));
     }

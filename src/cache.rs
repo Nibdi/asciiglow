@@ -55,23 +55,8 @@ impl VideoGrids {
 
     /// Frame `i`, unpacked. None past the end or when its data is damaged.
     pub fn frame(&self, i: usize) -> Option<Grid> {
-        let n = self.cols as usize * self.rows as usize;
-        let raw = zstd::bulk::decompress(self.frames.get(i)?, n * CELL_BYTES).ok()?;
-        if raw.len() != n * CELL_BYTES {
-            return None;
-        }
-        let (glyphs, rgb) = raw.split_at(n * 2);
-        let cells = glyphs
-            .as_chunks()
-            .0
-            .iter()
-            .enumerate()
-            .map(|(c, g)| match u16::from_le_bytes(*g) {
-                0 => None,
-                glyph => Some(Cell { glyph, rgb: [rgb[c], rgb[n + c], rgb[2 * n + c]] }),
-            })
-            .collect();
-        Some(Grid { cols: self.cols, rows: self.rows, cells })
+        let mut g = Grid { cols: 0, rows: 0, cells: Vec::new() };
+        Unpacker::default().unpack(self, i, &mut g).then_some(g)
     }
 
     /// Bytes the frames take in memory.
@@ -112,6 +97,40 @@ impl VideoGrids {
         }
         let v = VideoGrids { too_big: flags & 1 != 0, zoomed: flags & 2 != 0, ..VideoGrids::new(fps, (cols, rows), frames) };
         (d.is_empty() && v.frame(0).is_some()).then_some(v)
+    }
+}
+
+/// Unpacks frames one after another, reusing its memory.
+#[derive(Default)]
+pub struct Unpacker {
+    zstd: Option<zstd::bulk::Decompressor<'static>>,
+    raw: Vec<u8>,
+}
+
+impl Unpacker {
+    /// Put frame `i` of `v` in `out`. False, leaving `out` as it was, past the
+    /// end or when the data is damaged.
+    pub fn unpack(&mut self, v: &VideoGrids, i: usize, out: &mut Grid) -> bool {
+        let n = v.cols as usize * v.rows as usize;
+        let Some(packed) = v.frames.get(i) else { return false };
+        if self.zstd.is_none() {
+            self.zstd = zstd::bulk::Decompressor::new().ok();
+        }
+        let Some(zstd) = &mut self.zstd else { return false };
+        self.raw.resize(n * CELL_BYTES, 0);
+        if zstd.decompress_to_buffer(packed, &mut self.raw[..]).ok() != Some(n * CELL_BYTES) {
+            return false;
+        }
+        let (glyphs, rgb) = self.raw.split_at(n * 2);
+        let ((red, green), blue) = (rgb[..n * 2].split_at(n), &rgb[n * 2..]);
+        out.cols = v.cols;
+        out.rows = v.rows;
+        out.cells.clear();
+        out.cells.extend(glyphs.as_chunks().0.iter().zip(red).zip(green).zip(blue).map(|(((g, r), gr), b)| {
+            let glyph = u16::from_le_bytes(*g);
+            (glyph != 0).then_some(Cell { glyph, rgb: [*r, *gr, *b] })
+        }));
+        true
     }
 }
 

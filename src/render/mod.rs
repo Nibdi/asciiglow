@@ -60,7 +60,6 @@ pub struct Renderer {
     single_layout: wgpu::BindGroupLayout,
     levels_layout: wgpu::BindGroupLayout,
     bright: wgpu::RenderPipeline,
-    copy: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
     targets: Targets,
@@ -240,7 +239,7 @@ impl Renderer {
                 buffers: &[Some(wgpu::VertexBufferLayout {
                     array_stride: std::mem::size_of::<Instance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4, 2 => Uint32],
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4, 2 => Uint16x2],
                 })],
             },
             primitive: Default::default(),
@@ -280,7 +279,6 @@ impl Renderer {
             immediate_size: 0,
         });
         let bright = fullscreen_pipeline(device, &single_pl, &bloom_module, "fs_bright", SCENE_FORMAT);
-        let copy = fullscreen_pipeline(device, &single_pl, &bloom_module, "fs_copy", SCENE_FORMAT);
         let blur = fullscreen_pipeline(device, &single_pl, &bloom_module, "fs_blur", SCENE_FORMAT);
         let composite = fullscreen_pipeline(device, &composite_pl, &bloom_module, "fs_composite", format);
 
@@ -304,7 +302,6 @@ impl Renderer {
             single_layout,
             levels_layout,
             bright,
-            copy,
             blur,
             composite,
             targets,
@@ -359,14 +356,12 @@ impl Renderer {
         let plain = PassParams { a: [0.0; 4], b: [BLOOM_THRESHOLD, bloom_strength, 0.0, 0.0] };
         for (i, &(w, h)) in sizes.iter().enumerate() {
             let texel = [1.0 / w as f32, 1.0 / h as f32];
-            if i == 0 {
-                passes.push((Pass { bind: bind(&scene, plain), target: 1 }, "bright"));
-            } else {
-                passes.push((Pass { bind: bind(&levels[i - 1][0], plain), target: 1 + 2 * i }, "copy"));
-            }
+            // The sideways blur also halves the size: it samples the larger
+            // picture at the points a half-size copy would have.
             let hz = PassParams { a: [texel[0], texel[1], 1.0, 0.0], b: plain.b };
             let vt = PassParams { a: [texel[0], texel[1], 0.0, 1.0], b: plain.b };
-            passes.push((Pass { bind: bind(&levels[i][0], hz), target: 2 + 2 * i }, "blur"));
+            let (src, kind) = if i == 0 { (&scene, "bright") } else { (&levels[i - 1][0], "blur") };
+            passes.push((Pass { bind: bind(src, hz), target: 2 + 2 * i }, kind));
             passes.push((Pass { bind: bind(&levels[i][1], vt), target: 1 + 2 * i }, "blur"));
         }
         let comp = Self::composite_params(bloom_strength, gamma_out);
@@ -477,7 +472,6 @@ impl Renderer {
         for (pass, kind) in &self.targets.passes {
             let pipeline = match *kind {
                 "bright" => &self.bright,
-                "copy" => &self.copy,
                 _ => &self.blur,
             };
             let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -560,7 +554,7 @@ mod tests {
         let (w, h) = (256u32, 128u32);
         let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.0);
-        let inst = [Instance { pos: [100.0, 50.0], color: [1.0, 1.0, 1.0, 1.0], glyph: b'@' as u32, _pad: [0; 3] }];
+        let inst = [Instance::new([100.0, 50.0], [255; 3], 1.0, b'@' as u16)];
         let at = |d: &Vec<u8>| d[((60 * w + 122) * 4) as usize];
         let off = draw(&device, &queue, &mut r, w, h, &inst);
         r.set_bloom_strength(&device, &queue, 2.0);
@@ -577,8 +571,8 @@ mod tests {
         let (w, h) = (64u32, 64u32);
         let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.0);
-        let ink = |glyph: u32, r: &mut Renderer| {
-            let inst = [Instance { pos: [20.0, 20.0], color: [1.0, 1.0, 1.0, 1.0], glyph, _pad: [0; 3] }];
+        let ink = |glyph: u16, r: &mut Renderer| {
+            let inst = [Instance::new([20.0, 20.0], [255; 3], 1.0, glyph)];
             draw(&device, &queue, r, w, h, &inst).chunks(4).flat_map(|p| p[..3].to_vec()).max().unwrap()
         };
         assert!(ink(0x28FF, &mut r) > 200, "full braille pattern drew nothing");
@@ -619,7 +613,7 @@ mod tests {
         let view = tex.create_view(&Default::default());
         let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, fmt, w, h, &atlas, 0.8);
-        let inst = [Instance { pos: [100.0, 50.0], color: [1.0, 1.0, 1.0, 1.0], glyph: b'@' as u32, _pad: [0; 3] }];
+        let inst = [Instance::new([100.0, 50.0], [255; 3], 1.0, b'@' as u16)];
         r.render(&device, &queue, &view, &inst, [0.0, 0.0]);
 
         let buf = device.create_buffer(&wgpu::BufferDescriptor {

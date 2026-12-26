@@ -2,7 +2,7 @@
 //! Each frame is rendered as a small RGB image at the grid's sample size and
 //! converted with `to_grid`, so threshold, ramp, braille and colour styles apply.
 
-use crate::grid::{to_grid_into, Grid, GridParams};
+use crate::grid::{to_grid, to_grid_into, Cell, Grid, GridParams};
 use image::RgbImage;
 
 /// Glyphs Falling code draws with (when braille is off).
@@ -20,6 +20,20 @@ impl SceneKind {
 
     pub fn from_id(id: &str) -> Option<SceneKind> {
         SceneKind::ALL.into_iter().find(|k| k.id().eq_ignore_ascii_case(id.trim()))
+    }
+
+    /// The colour of every level.
+    fn colours(self) -> Vec<[u8; 3]> {
+        let colour = |v: f32| match self {
+            // Blue when dim, violet and rose in between, gold at the peaks:
+            // gold is bright by itself, so the peaks stay coloured.
+            SceneKind::Plasma => shade(v.powf(1.3), 225.0 + v * 175.0),
+            // Black, red, orange, yellow, white.
+            SceneKind::Fire => [v * 2.6, v * 2.2 - 0.75, v * 3.0 - 2.3].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8),
+            SceneKind::Rain if (1.0 - v) * RAIN_TAIL < RAIN_HEAD => [190, 255, 205],
+            SceneKind::Rain => shade(v.powf(1.5), 135.0),
+        };
+        (0..LEVELS).map(|l| colour(l as f32 / (LEVELS - 1) as f32)).collect()
     }
 
     /// Name in the config file.
@@ -46,21 +60,35 @@ const RAIN_TAIL: f32 = 0.45;
 const RAIN_HEAD: f32 = 0.035;
 /// Falling code letters change about this many times a second.
 const RAIN_GLYPH_RATE: f32 = 5.0;
-/// Precomputed terms per column and per row (see `col_terms`).
-const TERMS: usize = 5;
+/// Steps between dark (0) and full (`LEVELS` - 1) of a scene's one value per cell.
+/// Finer than the 8 bits a colour channel has, so the steps never show.
+const LEVELS: usize = 4096;
+
+/// A value in 0..1 as a level. Adding 2^23 leaves the rounded number in the low
+/// bits, which the compiler can do for several cells at once, unlike a cast.
+fn level(v: f32) -> u16 {
+    (v.clamp(0.0, 1.0) * (LEVELS - 1) as f32 + 8_388_608.0).to_bits() as u16
+}
 
 pub struct Scene {
     kind: SceneKind,
     params: GridParams,
-    /// Sample image: cols x rows, or 2cols x 4rows with braille.
+    /// Samples across and down: cols x rows, or 2cols x 4rows with braille.
+    w: usize,
+    h: usize,
+    /// This frame's level per sample.
+    levels: Vec<u16>,
+    /// What a level looks like: the finished cell, and its colour for braille.
+    cells: Vec<Option<Cell>>,
+    colours: Vec<[u8; 3]>,
+    /// Sample image, only used with braille.
     img: RgbImage,
+    /// Per-sample terms that never change (plasma).
+    fixed: Vec<[f32; 2]>,
     grid: Grid,
     seed: u64,
     /// Start time taken from the seed, so each play begins somewhere else.
     t0: f32,
-    /// Per-column and per-row terms, `TERMS` per column or row, reused every frame.
-    col_terms: Vec<f32>,
-    row_terms: Vec<f32>,
 }
 
 /// Small integer hash, mixed well enough for picking glyphs and rain speeds.
@@ -100,19 +128,19 @@ fn luma(c: [f32; 3]) -> f32 {
     0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
 }
 
-/// Write a pixel of this hue whose luminance is `val` (0..1), so `to_grid`
+/// The colour of this hue whose luminance is `val` (0..1), so `to_grid`
 /// picks its glyph and threshold from `val`. A colour too dark to reach `val`
 /// at full strength is mixed with white, so bright areas still reach the top
 /// of the ramp; only those areas lose saturation.
-fn put(buf: &mut [u8], k: usize, val: f32, hue: f32) {
+fn shade(val: f32, hue: f32) -> [u8; 3] {
     let c = hue_rgb(hue);
     let val = val.clamp(0.0, 1.0);
     let lum = luma(c);
     let (f, white) = if val <= lum { (val / lum, 0.0) } else { (1.0, (val - lum) / (1.0 - lum)) };
-    for (o, ch) in buf[k * 3..k * 3 + 3].iter_mut().zip(c) {
+    c.map(|ch| {
         let v = ch * f;
-        *o = ((v + white * (1.0 - v)) * 255.0).round() as u8;
-    }
+        ((v + white * (1.0 - v)) * 255.0).round() as u8
+    })
 }
 
 impl Scene {
@@ -123,13 +151,20 @@ impl Scene {
         let mut s = Scene {
             kind,
             params: params.clone(),
-            img: RgbImage::new(w, h),
-            grid: Grid { cols: params.cols, rows: params.rows, cells: Vec::with_capacity((params.cols * params.rows) as usize) },
+            w: w as usize,
+            h: h as usize,
+            levels: vec![0; (w * h) as usize],
+            cells: Vec::new(),
+            colours: kind.colours(),
+            img: if params.braille { RgbImage::new(w, h) } else { RgbImage::default() },
+            fixed: Vec::new(),
+            grid: Grid { cols: params.cols, rows: params.rows, cells: vec![None; (params.cols * params.rows) as usize] },
             seed,
             t0: 0.0,
-            col_terms: vec![0.0; w as usize * TERMS],
-            row_terms: vec![0.0; h as usize * TERMS],
         };
+        // One row holding every level, converted like any picture.
+        let every = RgbImage::from_fn(LEVELS as u32, 1, |x, _| image::Rgb(s.colours[x as usize]));
+        s.cells = to_grid(&every, &GridParams { cols: LEVELS as u32, rows: 1, braille: false, ..params.clone() }, false).cells;
         s.t0 = h01(s.seed32(), 77, 91) * 100.0;
         s.frame(0.0);
         s
@@ -152,8 +187,17 @@ impl Scene {
             SceneKind::Fire => self.fire(t),
             SceneKind::Rain => self.rain(t),
         }
-        to_grid_into(&self.img, &self.params, false, &mut self.grid);
-        if self.kind == SceneKind::Rain && !self.params.braille {
+        if self.params.braille {
+            for (px, l) in self.img.as_chunks_mut().0.iter_mut().zip(&self.levels) {
+                *px = self.colours[*l as usize];
+            }
+            to_grid_into(&self.img, &self.params, false, &mut self.grid);
+            return &self.grid;
+        }
+        for (cell, l) in self.grid.cells.iter_mut().zip(&self.levels) {
+            *cell = self.cells[*l as usize];
+        }
+        if self.kind == SceneKind::Rain {
             let seed = self.seed32();
             let cols = self.grid.cols.max(1);
             for (k, cell) in self.grid.cells.iter_mut().enumerate() {
@@ -173,33 +217,33 @@ impl Scene {
 
     /// Four sines in blue, violet, rose and gold.
     fn plasma(&mut self, t: f32) {
-        let (w, h) = (self.img.width() as usize, self.img.height() as usize);
+        let (w, h) = (self.w, self.h);
         let asp = self.aspect();
-        for i in 0..w {
-            let x = ((i as f32 + 0.5) / w as f32 - 0.5) * asp;
-            let a = x * 7.0 + t * 0.7;
-            self.col_terms[i * 3..i * 3 + 3].copy_from_slice(&[(x * 9.0 + t).sin(), a.sin(), a.cos()]);
+        if self.fixed.is_empty() {
+            // sin and cos of the rings around the centre, which only shift over time.
+            let ring = |k: usize| {
+                let x = (((k % w) as f32 + 0.5) / w as f32 - 0.5) * asp;
+                let y = ((k / w) as f32 + 0.5) / h as f32 - 0.5;
+                (x * x + y * y).sqrt() * 16.0
+            };
+            self.fixed = (0..w * h).map(|k| ring(k).sin_cos()).map(|(s, c)| [s, c]).collect();
         }
-        for j in 0..h {
-            let y = (j as f32 + 0.5) / h as f32 - 0.5;
-            let b = y * 7.0;
-            self.row_terms[j * 3..j * 3 + 3].copy_from_slice(&[(y * 11.0 - t * 1.3).sin(), b.sin(), b.cos()]);
-        }
-        let buf: &mut [u8] = &mut self.img;
-        for j in 0..h {
-            let y = (j as f32 + 0.5) / h as f32 - 0.5;
-            let r = &self.row_terms[j * 3..j * 3 + 3];
-            for i in 0..w {
+        let cols: Vec<[f32; 3]> = (0..w)
+            .map(|i| {
                 let x = ((i as f32 + 0.5) / w as f32 - 0.5) * asp;
-                let c = &self.col_terms[i * 3..i * 3 + 3];
-                // sin((x + y) * 7 + 0.7t) from the column and row parts.
-                let diag = c[1] * r[2] + c[2] * r[1];
-                let s = c[0] + r[0] + diag + ((x * x + y * y).sqrt() * 16.0 - t * 2.0).sin();
+                let a = x * 7.0 + t * 0.7;
+                [(x * 9.0 + t).sin(), a.sin(), a.cos()]
+            })
+            .collect();
+        let (ts, tc) = (t * 2.0).sin_cos();
+        for (j, (row, ring)) in self.levels.chunks_exact_mut(w).zip(self.fixed.chunks_exact(w)).enumerate() {
+            let y = (j as f32 + 0.5) / h as f32 - 0.5;
+            let (r0, (rs, rc)) = ((y * 11.0 - t * 1.3).sin(), (y * 7.0).sin_cos());
+            for ((l, c), g) in row.iter_mut().zip(&cols).zip(ring) {
+                // sin((x + y) * 7 + 0.7t) and sin(ring - 2t) from their parts.
+                let s = c[0] + r0 + (c[1] * rc + c[2] * rs) + (g[0] * tc - g[1] * ts);
                 // Most of s lies in -2.5..2.5: spread that over the whole ramp.
-                let v = ((s + 2.3) / 4.8).clamp(0.0, 1.0);
-                // Blue when dim, violet and rose in between, gold at the peaks:
-                // gold is bright by itself, so the peaks stay coloured.
-                put(buf, j * w + i, v.powf(1.3), 225.0 + v * 175.0);
+                *l = level((s + 2.3) / 4.8);
             }
         }
     }
@@ -209,75 +253,53 @@ impl Scene {
     /// the flame so it breaks into licks. White and yellow at the base,
     /// orange, then red, fading to black at the tips.
     fn fire(&mut self, t: f32) {
-        let (w, h) = (self.img.width() as usize, self.img.height() as usize);
+        let (w, h) = (self.w, self.h);
         let asp = self.aspect();
-        for i in 0..w {
-            let x = (i as f32 + 0.5) / w as f32 * asp;
-            // Flame height: sharp peaks where a sine crosses zero, so the
-            // tongues are pointed, at two widths plus a quick flicker.
-            let big = 1.0 - (x * 4.2 + t * 0.55 + (t * 0.37).sin()).sin().abs();
-            let small = 1.0 - (x * 10.3 - t * 0.9).sin().abs();
-            let flick = (x * 19.0 + t * 6.0).sin() * (t * 4.3 + x * 5.0).sin();
-            let height = 0.3 + 0.38 * big * big + 0.2 * small * small * small + 0.04 * flick;
-            let (a, b) = (x * 11.0, -x * 17.0);
-            self.col_terms[i * TERMS..i * TERMS + TERMS].copy_from_slice(&[height, a.sin(), a.cos(), b.sin(), b.cos()]);
-        }
-        for j in 0..h {
+        let cols: Vec<[f32; 5]> = (0..w)
+            .map(|i| {
+                let x = (i as f32 + 0.5) / w as f32 * asp;
+                // Flame height: sharp peaks where a sine crosses zero, so the
+                // tongues are pointed, at two widths plus a quick flicker.
+                let big = 1.0 - (x * 4.2 + t * 0.55 + (t * 0.37).sin()).sin().abs();
+                let small = 1.0 - (x * 10.3 - t * 0.9).sin().abs();
+                let flick = (x * 19.0 + t * 6.0).sin() * (t * 4.3 + x * 5.0).sin();
+                let height = 0.3 + 0.38 * big * big + 0.2 * small * small * small + 0.04 * flick;
+                let (a, b) = (x * 11.0, -x * 17.0);
+                [1.0 / height, a.sin(), a.cos(), b.sin(), b.cos()]
+            })
+            .collect();
+        for (j, row) in self.levels.chunks_exact_mut(w).enumerate() {
             let yy = 1.0 - (j as f32 + 0.5) / h as f32;
             // Both patterns move up the screen over time.
-            let (c, d) = ((yy - t * 0.55) * 13.0, (yy - t * 0.8) * 19.0);
-            self.row_terms[j * TERMS..j * TERMS + TERMS].copy_from_slice(&[yy, c.sin(), c.cos(), d.sin(), d.cos()]);
-        }
-        let buf: &mut [u8] = &mut self.img;
-        for j in 0..h {
-            let r = &self.row_terms[j * TERMS..j * TERMS + TERMS];
-            let yy = r[0];
-            for i in 0..w {
-                let c = &self.col_terms[i * TERMS..i * TERMS + TERMS];
+            let ((cs, cc), (ds, dc)) = (((yy - t * 0.55) * 13.0).sin_cos(), ((yy - t * 0.8) * 19.0).sin_cos());
+            for (l, c) in row.iter_mut().zip(&cols) {
                 // sin(a + c) and sin(b + d) from the column and row parts.
-                let n1 = c[1] * r[2] + c[2] * r[1];
-                let n2 = c[3] * r[4] + c[4] * r[3];
-                let rel = yy / c[0];
+                let waves = (c[1] * cc + c[2] * cs) + (c[3] * dc + c[4] * ds);
+                let rel = yy * c[0];
                 // Hot at the base, cooling with height; the waves eat into
                 // the flame more the higher up they are.
-                let heat = 1.0 - rel * rel.sqrt() + (n1 + n2) * 0.3 * rel.min(1.2) - 0.05;
-                let k = (j * w + i) * 3;
-                if heat <= 0.0 {
-                    buf[k..k + 3].fill(0);
-                    continue;
-                }
-                let heat = heat.min(1.0);
-                // Black, red, orange, yellow, white.
-                let rgb = [(heat * 2.6).min(1.0), (heat * 2.2 - 0.75).clamp(0.0, 1.0), (heat * 3.0 - 2.3).clamp(0.0, 1.0)];
-                for (o, ch) in buf[k..k + 3].iter_mut().zip(rgb) {
-                    *o = (ch * 255.0).round() as u8;
-                }
+                *l = level(0.95 - rel * rel.sqrt() + waves * 0.3 * rel.min(1.2));
             }
         }
     }
 
     /// Green streams falling at their own speeds, each with a pale head and a fading tail.
     fn rain(&mut self, t: f32) {
-        let (w, h) = (self.img.width() as usize, self.img.height() as usize);
+        let (w, h) = (self.w, self.h);
         let seed = self.seed32();
-        for i in 0..w {
-            let speed = 0.22 + h01(i as u32, 1, seed) * 0.45;
-            let off = h01(i as u32, 3, seed) * 3.0;
-            self.col_terms[i * 3] = (t * speed + off) % 1.7 - 0.2;
-        }
-        let buf: &mut [u8] = &mut self.img;
-        for j in 0..h {
+        let heads: Vec<f32> = (0..w as u32)
+            .map(|i| {
+                let speed = 0.22 + h01(i, 1, seed) * 0.45;
+                let off = h01(i, 3, seed) * 3.0;
+                (t * speed + off) % 1.7 - 0.2
+            })
+            .collect();
+        for (j, row) in self.levels.chunks_exact_mut(w).enumerate() {
             let v = (j as f32 + 0.5) / h as f32;
-            for i in 0..w {
-                let d = self.col_terms[i * 3] - v;
-                let k = j * w + i;
-                if (0.0..RAIN_HEAD).contains(&d) {
-                    buf[k * 3..k * 3 + 3].copy_from_slice(&[190, 255, 205]);
-                } else if (0.0..RAIN_TAIL).contains(&d) {
-                    put(buf, k, (1.0 - d / RAIN_TAIL).powf(1.5), 135.0);
-                } else {
-                    buf[k * 3..k * 3 + 3].fill(0);
-                }
+            for (l, head) in row.iter_mut().zip(&heads) {
+                let d = head - v;
+                // Level 0 (black) below the head; 1 at the tail's end and beyond.
+                *l = if d < 0.0 { 0 } else { level(1.0 - d / RAIN_TAIL) };
             }
         }
     }
@@ -360,8 +382,7 @@ mod tests {
         // Blue is dark at full saturation; a bright blue must still reach the value.
         for hue in [0.0, 60.0, 240.0, 300.0] {
             for val in [0.1, 0.5, 0.95] {
-                let mut buf = [0u8; 3];
-                put(&mut buf, 0, val, hue);
+                let buf = shade(val, hue);
                 let lum = (0.2126 * buf[0] as f32 + 0.7152 * buf[1] as f32 + 0.0722 * buf[2] as f32) / 255.0;
                 assert!((lum - val).abs() < 0.02, "hue {hue} val {val}: {buf:?} lum {lum}");
             }
@@ -406,6 +427,65 @@ mod tests {
             assert!(hi >= lo + g.rows / 4, "t {t}: heights {lo}..{hi} of {}", g.rows);
             // Red tips: some lit cells are red with little green.
             assert!(g.cells.iter().flatten().any(|c| c.rgb[0] > 60 && (c.rgb[1] as u32) * 3 < c.rgb[0] as u32), "t {t}: no red");
+        }
+    }
+
+    /// The scenes as plain formulas, one sample at a time: what `frame` must look like.
+    fn by_formula(kind: SceneKind, p: &GridParams, seed: u32, t: f32) -> RgbImage {
+        let (sx, sy) = if p.braille { (2, 4) } else { (1, 1) };
+        let (w, h) = (p.cols * sx, p.rows * sy);
+        let asp = p.box_w as f32 / p.box_h as f32;
+        RgbImage::from_fn(w, h, |i, j| {
+            let (u, v) = ((i as f32 + 0.5) / w as f32, (j as f32 + 0.5) / h as f32);
+            image::Rgb(match kind {
+                SceneKind::Plasma => {
+                    let (x, y) = ((u - 0.5) * asp, v - 0.5);
+                    let s = (x * 9.0 + t).sin() + (y * 11.0 - t * 1.3).sin() + ((x + y) * 7.0 + t * 0.7).sin() + ((x * x + y * y).sqrt() * 16.0 - t * 2.0).sin();
+                    let v = ((s + 2.3) / 4.8).clamp(0.0, 1.0);
+                    shade(v.powf(1.3), 225.0 + v * 175.0)
+                }
+                SceneKind::Fire => {
+                    let (x, yy) = (u * asp, 1.0 - v);
+                    let big = 1.0 - (x * 4.2 + t * 0.55 + (t * 0.37).sin()).sin().abs();
+                    let small = 1.0 - (x * 10.3 - t * 0.9).sin().abs();
+                    let flick = (x * 19.0 + t * 6.0).sin() * (t * 4.3 + x * 5.0).sin();
+                    let rel = yy / (0.3 + 0.38 * big * big + 0.2 * small * small * small + 0.04 * flick);
+                    let waves = (x * 11.0 + (yy - t * 0.55) * 13.0).sin() + ((yy - t * 0.8) * 19.0 - x * 17.0).sin();
+                    let heat = (0.95 - rel.powf(1.5) + waves * 0.3 * rel.min(1.2)).clamp(0.0, 1.0);
+                    [heat * 2.6, heat * 2.2 - 0.75, heat * 3.0 - 2.3].map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
+                }
+                SceneKind::Rain => {
+                    let d = (t * (0.22 + h01(i, 1, seed) * 0.45) + h01(i, 3, seed) * 3.0) % 1.7 - 0.2 - v;
+                    if (0.0..RAIN_HEAD).contains(&d) {
+                        [190, 255, 205]
+                    } else if (0.0..RAIN_TAIL).contains(&d) {
+                        shade((1.0 - d / RAIN_TAIL).powf(1.5), 135.0)
+                    } else {
+                        [0; 3]
+                    }
+                }
+            })
+        })
+    }
+
+    #[test]
+    fn scenes_follow_their_formulas() {
+        for braille in [false, true] {
+            let p = params(braille);
+            for k in SceneKind::ALL {
+                let mut s = Scene::new(k, &p, 7);
+                for t in [0.0, 1.3, 47.0] {
+                    let want = to_grid(&by_formula(k, &p, 7, s.t0 + t), &p, false);
+                    let got = s.frame(t);
+                    let far = got.cells.iter().zip(&want.cells).filter(|(a, b)| match (a, b) {
+                        // Falling code picks its own letters.
+                        (Some(a), Some(b)) => a.rgb.iter().zip(b.rgb).any(|(a, b)| a.abs_diff(b) > 2) || (a.glyph != b.glyph && k != SceneKind::Rain),
+                        (a, b) => a.is_some() != b.is_some(),
+                    });
+                    let share = far.count() as f32 / want.cells.len() as f32;
+                    assert!(share < 0.01, "{k:?} braille {braille} t {t}: {share} of the cells differ");
+                }
+            }
         }
     }
 }

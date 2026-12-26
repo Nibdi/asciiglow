@@ -24,13 +24,15 @@ fn vs_main(
     @builtin(vertex_index) vi: u32,
     @location(0) ipos: vec2<f32>,
     @location(1) icolor: vec4<f32>,
-    @location(2) iglyph: u32,
+    // glyph, alpha (0 to 65535)
+    @location(2) ipacked: vec2<u32>,
 ) -> VOut {
     var corners = array<vec2<f32>, 6>(
         vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
         vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
     );
     let corner = corners[vi];
+    let iglyph = ipacked.x;
     let px = ipos + g.b.xy + corner * g.a.zw;
     let ndc = vec2(px.x / g.a.x * 2.0 - 1.0, 1.0 - px.y / g.a.y * 2.0);
 
@@ -49,7 +51,7 @@ fn vs_main(
     o.pos = vec4(ndc, 0.0, 1.0);
     o.uv = (cell + corner) * g.b.zw;
     // Source colours are sRGB; the scene is linear.
-    o.color = vec4(pow(icolor.rgb, vec3(2.2)), icolor.a);
+    o.color = vec4(pow(icolor.rgb, vec3(2.2)), f32(ipacked.y) / 65535.0);
     return o;
 }
 

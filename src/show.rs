@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const RESCAN: Duration = Duration::from_secs(1);
+const MESSAGE_GREY: [u8; 3] = [140; 3];
 
 /// One entry of the rotation: a file from the media folder or a built-in scene.
 enum Item<'a> {
@@ -304,12 +305,7 @@ impl Show {
         let col0 = (cols - text.len()) / 2;
         let y = (rows / 2) as f32 * cfg.cell_height as f32;
         for (i, ch) in text.into_iter().enumerate() {
-            out.push(Instance {
-                pos: [(col0 + i) as f32 * cfg.cell_width as f32, y],
-                color: [0.55, 0.55, 0.55, 1.0],
-                glyph: ch as u32,
-                _pad: [0; 3],
-            });
+            out.push(Instance::new([(col0 + i) as f32 * cfg.cell_width as f32, y], MESSAGE_GREY, 1.0, ch as u16));
         }
     }
 }
@@ -353,7 +349,7 @@ mod tests {
     }
 
     fn is_message(out: &[Instance]) -> bool {
-        !out.is_empty() && out.iter().all(|i| i.color == [0.55, 0.55, 0.55, 1.0])
+        !out.is_empty() && out.iter().all(|i| i.rgb[..3] == MESSAGE_GREY && i.alpha == u16::MAX)
     }
 
     #[test]
@@ -402,17 +398,16 @@ mod tests {
         let base = colour::base("green", [0; 3]).unwrap();
         for (x, y) in a.iter().zip(&b) {
             assert_eq!(x.pos, y.pos);
-            let mut want = x.color;
-            colour::apply(base, &mut want);
-            assert_eq!(y.color[..3], want[..3]);
+            let [r, g, b, _] = x.rgb;
+            assert_eq!(y.rgb[..3], colour::apply(base, [r, g, b]));
         }
-        assert!(a.iter().any(|i| i.color[0] > i.color[1]), "clip keeps the image's own colour");
+        assert!(a.iter().any(|i| i.rgb[0] > i.rgb[1]), "clip keeps the image's own colour");
         // The waiting message stays grey whatever the style.
         let empty = tempfile::tempdir().unwrap();
         let mut cfg = cfg_for(empty.path());
         cfg.colour_style = "green".into();
         let msg = run(&mut Show::new(&cfg, 640, 400, true, Showing::default(), 0), &cfg, 3);
-        assert!(!msg.is_empty() && msg.iter().all(|i| i.color == [0.55, 0.55, 0.55, 1.0]));
+        assert!(is_message(&msg));
     }
 
     #[test]
