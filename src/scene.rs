@@ -2,7 +2,7 @@
 //! Each frame is rendered as a small RGB image at the grid's sample size and
 //! converted with `to_grid`, so threshold, ramp, braille and colour styles apply.
 
-use crate::grid::{to_grid, to_grid_into, Cell, Grid, GridParams};
+use crate::grid::{to_grid, to_grid_into, Frame, Grid, GridParams};
 use image::RgbImage;
 
 /// Glyphs Falling code draws with (when braille is off).
@@ -79,13 +79,14 @@ pub struct Scene {
     /// This frame's level per sample.
     levels: Vec<u16>,
     /// What a level looks like: the finished cell, and its colour for braille.
-    cells: Vec<Option<Cell>>,
+    cells: Vec<(u16, [u8; 4])>,
     colours: Vec<[u8; 3]>,
-    /// Sample image, only used with braille.
+    /// Sample image and its cells, only used with braille.
     img: RgbImage,
+    grid: Grid,
     /// Per-sample terms that never change (plasma).
     fixed: Vec<[f32; 2]>,
-    grid: Grid,
+    frame: Frame,
     seed: u64,
     /// Start time taken from the seed, so each play begins somewhere else.
     t0: f32,
@@ -158,13 +159,16 @@ impl Scene {
             colours: kind.colours(),
             img: if params.braille { RgbImage::new(w, h) } else { RgbImage::default() },
             fixed: Vec::new(),
-            grid: Grid { cols: params.cols, rows: params.rows, cells: vec![None; (params.cols * params.rows) as usize] },
+            grid: Grid { cols: params.cols, rows: params.rows, cells: Vec::new() },
+            frame: Frame::default(),
             seed,
             t0: 0.0,
         };
         // One row holding every level, converted like any picture.
         let every = RgbImage::from_fn(LEVELS as u32, 1, |x, _| image::Rgb(s.colours[x as usize]));
-        s.cells = to_grid(&every, &GridParams { cols: LEVELS as u32, rows: 1, braille: false, ..params.clone() }, false).cells;
+        let every = to_grid(&every, &GridParams { cols: LEVELS as u32, rows: 1, braille: false, ..params.clone() }, false);
+        s.frame.set(&every);
+        s.cells = s.frame.glyphs.iter().copied().zip(s.frame.rgb.iter().copied()).collect();
         s.t0 = h01(s.seed32(), 77, 91) * 100.0;
         s.frame(0.0);
         s
@@ -175,12 +179,12 @@ impl Scene {
     }
 
     /// The last rendered frame.
-    pub fn grid(&self) -> &Grid {
-        &self.grid
+    pub fn last(&self) -> &Frame {
+        &self.frame
     }
 
     /// Render the scene `t` seconds in and convert it to cells.
-    pub fn frame(&mut self, t: f32) -> &Grid {
+    pub fn frame(&mut self, t: f32) -> &Frame {
         let t = t + self.t0;
         match self.kind {
             SceneKind::Plasma => self.plasma(t),
@@ -192,22 +196,25 @@ impl Scene {
                 *px = self.colours[*l as usize];
             }
             to_grid_into(&self.img, &self.params, false, &mut self.grid);
-            return &self.grid;
+            self.frame.set(&self.grid);
+            return &self.frame;
         }
-        for (cell, l) in self.grid.cells.iter_mut().zip(&self.levels) {
-            *cell = self.cells[*l as usize];
+        self.frame.glyphs.resize(self.levels.len(), 0);
+        self.frame.rgb.resize(self.levels.len(), [0; 4]);
+        for ((glyph, rgb), l) in self.frame.glyphs.iter_mut().zip(&mut self.frame.rgb).zip(&self.levels) {
+            (*glyph, *rgb) = self.cells[*l as usize];
         }
         if self.kind == SceneKind::Rain {
             let seed = self.seed32();
-            let cols = self.grid.cols.max(1);
-            for (k, cell) in self.grid.cells.iter_mut().enumerate() {
-                let Some(c) = cell else { continue };
-                let (i, j) = (k as u32 % cols, k as u32 / cols);
-                let bucket = (t * RAIN_GLYPH_RATE + h01(i, j, seed) * 9.0) as u32;
-                c.glyph = RAIN_GLYPHS[hash(i, j ^ bucket.wrapping_mul(0x01000193), seed) as usize % RAIN_GLYPHS.len()] as u16;
+            for (j, row) in self.frame.glyphs.chunks_mut(self.w).enumerate() {
+                for (i, glyph) in row.iter_mut().enumerate().filter(|(_, g)| **g != 0) {
+                    let (i, j) = (i as u32, j as u32);
+                    let bucket = (t * RAIN_GLYPH_RATE + h01(i, j, seed) * 9.0) as u32;
+                    *glyph = RAIN_GLYPHS[hash(i, j ^ bucket.wrapping_mul(0x01000193), seed) as usize % RAIN_GLYPHS.len()] as u16;
+                }
             }
         }
-        &self.grid
+        &self.frame
     }
 
     /// Screen aspect (width / height), from the sampling box.
@@ -309,6 +316,16 @@ impl Scene {
 mod tests {
     use super::*;
     use crate::config::Config;
+    use crate::grid::Cell;
+
+    /// Scene `s` at `t`, as a grid.
+    fn grid(s: &mut Scene, t: f32) -> Grid {
+        let mut cells = vec![None; (s.params.cols * s.params.rows) as usize];
+        for (i, glyph, rgb) in s.frame(t).lit() {
+            cells[i] = Some(Cell { glyph, rgb });
+        }
+        Grid { cols: s.params.cols, rows: s.params.rows, cells }
+    }
 
     fn params(braille: bool) -> GridParams {
         GridParams::from_config(&Config { braille, ..Config::default() }, 640, 400)
@@ -341,8 +358,9 @@ mod tests {
             let p = params(braille);
             for k in SceneKind::ALL {
                 let mut s = Scene::new(k, &p, 7);
-                assert!(!s.grid().is_empty(), "{k:?} frame 0 rendered by new");
-                let g = s.frame(1.0);
+                assert!(s.last().lit().count() > 0, "{k:?} frame 0 rendered by new");
+                assert_eq!(s.frame(1.0).rgb.len(), s.frame(1.0).glyphs.len());
+                let g = grid(&mut s, 1.0);
                 assert_eq!((g.cols, g.rows), (p.cols, p.rows));
                 assert_eq!(g.cells.len(), (p.cols * p.rows) as usize);
                 assert!(!g.is_empty(), "{k:?} braille {braille}");
@@ -354,7 +372,7 @@ mod tests {
     fn rain_uses_code_glyphs() {
         let mut s = Scene::new(SceneKind::Rain, &params(false), 3);
         for t in [0.0, 0.5, 2.0] {
-            let g = s.frame(t);
+            let g = grid(&mut s, t);
             assert!(!g.is_empty());
             for c in g.cells.iter().flatten() {
                 assert!(c.glyph < 128 && RAIN_GLYPHS.contains(&(c.glyph as u8)), "{}", c.glyph);
@@ -362,7 +380,7 @@ mod tests {
         }
         // Braille keeps its dot patterns.
         let mut s = Scene::new(SceneKind::Rain, &params(true), 3);
-        assert!(s.frame(1.0).cells.iter().flatten().all(|c| (0x2800..=0x28ff).contains(&c.glyph)));
+        assert!(grid(&mut s, 1.0).cells.iter().flatten().all(|c| (0x2800..=0x28ff).contains(&c.glyph)));
     }
 
     #[test]
@@ -401,7 +419,7 @@ mod tests {
         let p = params(false);
         for t in [0.0, 3.0] {
             let mut s = Scene::new(SceneKind::Plasma, &p, 7);
-            let share = top_share(s.frame(t), &p);
+            let share = top_share(&grid(&mut s, t), &p);
             assert!(share > 0.03, "t {t}: top glyph share {share}");
         }
     }
@@ -411,7 +429,7 @@ mod tests {
         let p = params(false);
         let mut s = Scene::new(SceneKind::Fire, &p, 7);
         for t in [0.0, 3.0] {
-            let g = s.frame(t).clone();
+            let g = grid(&mut s, t);
             let row_lit = |r: u32| (0..g.cols).filter(|&c| g.cells[(r * g.cols + c) as usize].is_some()).count();
             // Bottom row fully lit with yellow/white (green channel high), top rows empty.
             assert_eq!(row_lit(g.rows - 1), g.cols as usize, "t {t}");
@@ -476,7 +494,7 @@ mod tests {
                 let mut s = Scene::new(k, &p, 7);
                 for t in [0.0, 1.3, 47.0] {
                     let want = to_grid(&by_formula(k, &p, 7, s.t0 + t), &p, false);
-                    let got = s.frame(t);
+                    let got = grid(&mut s, t);
                     let far = got.cells.iter().zip(&want.cells).filter(|(a, b)| match (a, b) {
                         // Falling code picks its own letters.
                         (Some(a), Some(b)) => a.rgb.iter().zip(b.rgb).any(|(a, b)| a.abs_diff(b) > 2) || (a.glyph != b.glyph && k != SceneKind::Rain),

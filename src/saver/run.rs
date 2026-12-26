@@ -4,7 +4,7 @@
 //! closes it.
 
 use crate::dismiss::{Dismiss, IgnoredInput};
-use crate::anim::Instance;
+use crate::anim::Letters;
 use crate::config::{self, Config};
 use crate::daemon::watch::{EXIT_NO_GPU, INPUT_IGNORED, NORMAL_CLOSE};
 use crate::render::atlas::{Atlas, BRAILLE_FONT};
@@ -115,7 +115,7 @@ struct Saver {
     exit_at: Option<Instant>,
     start: Instant,
     last_frame: Instant,
-    instances: Vec<Instance>,
+    letters: Letters,
     first_frame_logged: bool,
     /// Set when the saver cannot go on (no GPU); the loop exits with this code.
     fatal: Option<i32>,
@@ -211,7 +211,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         exit_at: None,
         start: now,
         last_frame: now,
-        instances: Vec::new(),
+        letters: Letters::default(),
         first_frame_logged: false,
         fatal: None,
     };
@@ -436,11 +436,11 @@ impl Saver {
             if !animated && target.drawn_black {
                 continue;
             }
-            self.instances.clear();
+            self.letters.clear();
             let mut offset = [0.0, 0.0];
             if animated {
                 if let Some(show) = target.show.as_mut() {
-                    offset = show.frame(&self.cfg, dt, t, &mut self.instances);
+                    offset = show.frame(&self.cfg, dt, t, &mut self.letters);
                 }
             } else {
                 target.drawn_black = true;
@@ -454,7 +454,7 @@ impl Saver {
                 }
             };
             let view = frame.texture.create_view(&Default::default());
-            target.renderer.render(&gpu.device, &gpu.queue, &view, &self.instances, offset);
+            target.renderer.render(&gpu.device, &gpu.queue, &view, &self.letters, offset);
             gpu.queue.present(frame);
             drew = true;
         }

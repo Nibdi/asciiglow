@@ -5,7 +5,7 @@ use super::preparer::Preparer;
 use super::screens;
 use super::sidebar;
 use super::ui;
-use crate::anim::{Content, Director, Instance};
+use crate::anim::{Content, Director, Letters};
 use crate::cache::VideoGrids;
 use crate::config::{self, Config};
 use crate::grid::GridParams;
@@ -125,7 +125,7 @@ struct Host {
     start: Instant,
     last_frame: Instant,
     next_frame: Instant,
-    instances: Vec<Instance>,
+    letters: Letters,
 }
 
 pub fn run(path: PathBuf) {
@@ -200,7 +200,7 @@ pub fn run(path: PathBuf) {
         start: now,
         last_frame: now,
         next_frame: now,
-        instances: Vec::new(),
+        letters: Letters::default(),
     };
     host.request_prepare();
     // An update that failed in its own process (Windows) leaves its reason in a file; show it once.
@@ -461,9 +461,9 @@ impl Host {
             p.director.set_next(p.source.content(&p.params));
         }
         p.director.update(dt);
-        self.instances.clear();
-        p.director.instances(&mut self.instances);
-        crate::colour::recolour(&cfg, &mut self.instances);
+        self.letters.clear();
+        p.director.letters(&mut self.letters);
+        crate::colour::recolour(&cfg, &mut self.letters);
         let t = (now - self.start).as_secs_f32();
         let used_w = (p.params.cols * p.cell.0) as f32;
         let used_h = (p.params.rows * p.cell.1) as f32;
@@ -471,7 +471,7 @@ impl Host {
             (p.size.0 as f32 - used_w) / 2.0 + cfg.drift_px * (t / 170.0).sin(),
             (p.size.1 as f32 - used_h) / 2.0 + cfg.drift_px * (t / 230.0).sin(),
         ];
-        p.renderer.render(&gfx.device, &gfx.queue, &gfx.preview_view, &self.instances, offset);
+        p.renderer.render(&gfx.device, &gfx.queue, &gfx.preview_view, &self.letters, offset);
     }
 
     fn ui(&mut self, root: &mut egui::Ui) {

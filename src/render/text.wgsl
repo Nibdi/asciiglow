@@ -5,7 +5,7 @@ struct Globals {
     a: vec4<f32>,
     // offset_x, offset_y, uv_cell_w, uv_cell_h
     b: vec4<f32>,
-    // atlas_cols, unused...
+    // atlas_cols, grid_cols, unused
     c: vec4<f32>,
 };
 
@@ -19,14 +19,8 @@ struct VOut {
     @location(1) color: vec4<f32>,
 };
 
-@vertex
-fn vs_main(
-    @builtin(vertex_index) vi: u32,
-    @location(0) ipos: vec2<f32>,
-    @location(1) icolor: vec4<f32>,
-    // glyph, alpha (0 to 65535)
-    @location(2) ipacked: vec2<u32>,
-) -> VOut {
+// Corner `vi` of the letter at `ipos`. `ipacked`: glyph, alpha (0 to 65535).
+fn quad(vi: u32, ipos: vec2<f32>, icolor: vec4<f32>, ipacked: vec2<u32>) -> VOut {
     var corners = array<vec2<f32>, 6>(
         vec2(0.0, 0.0), vec2(1.0, 0.0), vec2(0.0, 1.0),
         vec2(0.0, 1.0), vec2(1.0, 0.0), vec2(1.0, 1.0),
@@ -34,7 +28,11 @@ fn vs_main(
     let corner = corners[vi];
     let iglyph = ipacked.x;
     let px = ipos + g.b.xy + corner * g.a.zw;
-    let ndc = vec2(px.x / g.a.x * 2.0 - 1.0, 1.0 - px.y / g.a.y * 2.0);
+    var ndc = vec2(px.x / g.a.x * 2.0 - 1.0, 1.0 - px.y / g.a.y * 2.0);
+    if (ipacked.y == 0u) {
+        // Dark: all corners in one spot outside the screen.
+        ndc = vec2(-2.0, -2.0);
+    }
 
     // Atlas slots as Atlas::slot: ASCII 32..=126 at 0..95, braille
     // U+2800..=U+28FF at 95..351, anything else at '?'.
@@ -53,6 +51,29 @@ fn vs_main(
     // Source colours are sRGB; the scene is linear.
     o.color = vec4(pow(icolor.rgb, vec3(2.2)), f32(ipacked.y) / 65535.0);
     return o;
+}
+
+// A letter anywhere.
+@vertex
+fn vs_loose(
+    @builtin(vertex_index) vi: u32,
+    @location(0) ipos: vec2<f32>,
+    @location(1) icolor: vec4<f32>,
+    @location(2) ipacked: vec2<u32>,
+) -> VOut {
+    return quad(vi, ipos, icolor, ipacked);
+}
+
+// The letter of grid cell `ii`.
+@vertex
+fn vs_cells(
+    @builtin(vertex_index) vi: u32,
+    @builtin(instance_index) ii: u32,
+    @location(1) icolor: vec4<f32>,
+    @location(2) ipacked: vec2<u32>,
+) -> VOut {
+    let cols = u32(g.c.y);
+    return quad(vi, vec2(f32(ii % cols), f32(ii / cols)) * g.a.zw, icolor, ipacked);
 }
 
 @fragment

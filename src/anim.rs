@@ -2,7 +2,7 @@
 //! lingering ones become start positions for the next item.
 
 use crate::cache::{Unpacker, VideoGrids};
-use crate::grid::{Cell, Grid};
+use crate::grid::{Frame, Grid};
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 
@@ -19,9 +19,43 @@ pub struct Instance {
     pub alpha: u16,
 }
 
+/// A letter at its own place in the grid: cell `i` of the list is grid cell `i`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct CellLetter {
+    pub rgb: [u8; 4],
+    pub glyph: u16,
+    /// 0 to 65535; 0 is not drawn.
+    pub alpha: u16,
+}
+
+/// Everything drawn in one frame.
+#[derive(Default)]
+pub struct Letters {
+    /// Every grid cell, dark ones too, or empty when no video or scene plays.
+    pub cells: Vec<CellLetter>,
+    /// How many of them make a row.
+    pub cols: u32,
+    /// Letters anywhere on the screen.
+    pub loose: Vec<Instance>,
+}
+
+impl Letters {
+    pub fn clear(&mut self) {
+        self.cells.clear();
+        self.loose.clear();
+    }
+}
+
+/// 0..1 as 0..65535. Adding 2^23 leaves the rounded number in the low bits,
+/// which the compiler can do for several letters at once, unlike a cast.
+fn alpha16(a: f32) -> u16 {
+    (a.clamp(0.0, 1.0) * 65535.0 + 8_388_608.0).to_bits() as u16
+}
+
 impl Instance {
     pub fn new(pos: [f32; 2], [r, g, b]: [u8; 3], alpha: f32, glyph: u16) -> Instance {
-        Instance { pos, rgb: [r, g, b, 0], glyph, alpha: (alpha.clamp(0.0, 1.0) * 65535.0 + 0.5) as u16 }
+        Instance { pos, rgb: [r, g, b, 0], glyph, alpha: alpha16(alpha) }
     }
 }
 
@@ -70,9 +104,16 @@ struct Particle {
 
 /// Seconds a video cell takes to fade in or out.
 const CELL_FADE: f32 = 0.1;
+/// Cells looked at together for letter changes, at most 32.
+const BLOCK: usize = 16;
 /// Share of scattered particles that linger into the next assemble.
 const LINGER_SHARE: f64 = 0.15;
 const LINGER_ALPHA: f32 = 0.3;
+
+/// Whether a cell showing `shown` takes the letter `new` at `t`.
+fn letter_changes(new: u16, shown: u16, due: f32, t: f32) -> bool {
+    (new != shown) & (new != 0) & (t >= due)
+}
 
 /// A hold time within glyph_hold * (1 +- glyph_jitter).
 fn draw_hold(rng: &mut StdRng, t: &Timings) -> f32 {
@@ -96,19 +137,19 @@ pub struct Director {
     t: f32,
     content: Option<Content>,
     /// The video frame shown now, unpacked, and its number.
-    frame: Option<(usize, Grid)>,
+    frame: Option<(usize, Frame)>,
     unpacker: Unpacker,
     particles: Vec<Particle>,
     leftovers: Vec<Particle>,
     /// Per-cell alpha while a video plays.
     cell_alpha: Vec<f32>,
-    /// Last occupied content of each cell, so fading-out cells keep their look.
-    cell_last: Vec<Option<Cell>>,
-    /// Letter currently shown per video cell (0 = none yet) and when it last changed.
+    /// Last colour of each cell, so fading-out cells keep their look.
+    cell_rgb: Vec<[u8; 4]>,
+    /// Letter currently shown per video cell (0 = none yet).
     cell_glyph: Vec<u16>,
-    cell_changed: Vec<f32>,
-    /// This cell's current hold time, redrawn within the jitter range on each change.
-    cell_hold: Vec<f32>,
+    /// When it may change next: its hold time is redrawn within the jitter
+    /// range on each change.
+    cell_due: Vec<f32>,
     size: [f32; 2],
     /// Show-phase time at which the item ends (hold time or video length).
     show_end: f32,
@@ -130,10 +171,9 @@ impl Director {
             particles: Vec::new(),
             leftovers: Vec::new(),
             cell_alpha: Vec::new(),
-            cell_last: Vec::new(),
+            cell_rgb: Vec::new(),
             cell_glyph: Vec::new(),
-            cell_changed: Vec::new(),
-            cell_hold: Vec::new(),
+            cell_due: Vec::new(),
             show_end: 0.0,
             size: [cols as f32 * cell_w, rows as f32 * cell_h],
         }
@@ -145,27 +185,21 @@ impl Director {
         [c as f32 * self.cell_w, r as f32 * self.cell_h]
     }
 
-    fn first_frame(c: &Content) -> Option<Grid> {
-        match c {
-            Content::Still(g) => Some(g.clone()),
-            Content::Video(v) => {
-                let mut g = Grid { cols: 0, rows: 0, cells: Vec::new() };
-                Unpacker::default().unpack(v, 0, &mut g).then_some(g)
-            }
-            Content::Scene(s) => Some(s.grid().clone()),
-        }
-    }
-
     /// Start assembling `c`. Content whose first frame is empty is ignored.
     pub fn set_next(&mut self, c: Content) {
-        let Some(first) = Self::first_frame(&c) else { return };
-        if first.is_empty() {
+        let mut first = Frame::default();
+        match &c {
+            Content::Still(g) => first.set(g),
+            // A damaged one stays empty.
+            Content::Video(v) => _ = self.unpacker.unpack(v, 0, &mut first),
+            Content::Scene(s) => first = s.last().clone(),
+        }
+        if first.lit().next().is_none() {
             return;
         }
         let mut recycled = std::mem::take(&mut self.leftovers).into_iter();
         let mut particles = Vec::new();
-        for (idx, cell) in first.cells.iter().enumerate() {
-            let Some(cell) = cell else { continue };
+        for (idx, glyph, rgb) in first.lit() {
             let start = match recycled.next() {
                 Some(p) => p.pos,
                 None => [
@@ -178,19 +212,23 @@ impl Director {
                 start,
                 target: self.cell_pos(idx),
                 vel: [0.0, 0.0],
-                glyph: cell.glyph,
-                rgb: cell.rgb,
+                glyph,
+                rgb,
                 alpha: 0.0,
                 delay: self.rng.random_range(0.0..=0.4 * self.timings.assemble),
                 linger: false,
                 flicker: 0.0,
             });
         }
-        self.cell_alpha = first.cells.iter().map(|c| if c.is_some() { 1.0 } else { 0.0 }).collect();
-        self.cell_last = first.cells.clone();
-        self.cell_glyph = first.cells.iter().map(|c| c.map_or(0, |c| c.glyph)).collect();
-        self.cell_changed = vec![0.0; first.cells.len()];
-        self.cell_hold = (0..first.cells.len()).map(|_| draw_hold(&mut self.rng, &self.timings)).collect();
+        self.cell_alpha = first.glyphs.iter().map(|g| if *g != 0 { 1.0 } else { 0.0 }).collect();
+        self.cell_rgb = first.rgb.clone();
+        self.cell_glyph = first.glyphs.clone();
+        let mut due = |glyph: &u16| {
+            let hold = draw_hold(&mut self.rng, &self.timings);
+            // A dark cell takes its first letter at once.
+            if *glyph != 0 { hold } else { f32::NEG_INFINITY }
+        };
+        self.cell_due = first.glyphs.iter().map(&mut due).collect();
         self.show_end = match &c {
             Content::Still(_) | Content::Scene(_) => self.timings.hold,
             Content::Video(v) => v.len() as f32 / v.fps.max(1) as f32,
@@ -263,10 +301,10 @@ impl Director {
     }
 
     /// The video frame `seek` found, or the scene's last rendered frame.
-    fn video_frame(&self) -> Option<&Grid> {
+    fn video_frame(&self) -> Option<&Frame> {
         match &self.content {
             Some(Content::Video(_)) => self.frame.as_ref().map(|(_, g)| g),
-            Some(Content::Scene(s)) => Some(s.grid()),
+            Some(Content::Scene(s)) => Some(s.last()),
             _ => None,
         }
     }
@@ -276,19 +314,16 @@ impl Director {
         self.seek();
         if let Some(frame) = self.video_frame().cloned() {
             self.particles = frame
-                .cells
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, c)| c.map(|c| (idx, c)))
-                .map(|(idx, c)| {
+                .lit()
+                .map(|(idx, glyph, rgb)| {
                     let pos = self.cell_pos(idx);
                     Particle {
                         pos,
                         start: pos,
                         target: pos,
                         vel: [0.0, 0.0],
-                        glyph: c.glyph,
-                        rgb: c.rgb,
+                        glyph,
+                        rgb,
                         alpha: self.cell_alpha.get(idx).copied().unwrap_or(1.0),
                         delay: 0.0,
                         linger: false,
@@ -350,25 +385,39 @@ impl Director {
                     }
                     self.seek();
                     let step = (dt / CELL_FADE).min(1.0);
-                    let t = self.t;
-                    let cells = match (&self.content, &self.frame) {
-                        (Some(Content::Scene(s)), _) => &s.grid().cells,
-                        (_, Some((_, g))) => &g.cells,
+                    let frame = match (&self.content, &self.frame) {
+                        (Some(Content::Scene(s)), _) => s.last(),
+                        (_, Some((_, f))) => f,
                         _ => return,
                     };
-                    let state = self.cell_alpha.iter_mut().zip(&mut self.cell_last).zip(&mut self.cell_glyph);
-                    let holds = self.cell_changed.iter_mut().zip(&mut self.cell_hold);
-                    for ((cell, ((a, last), shown)), (changed, hold)) in cells.iter().zip(state).zip(holds) {
-                        let Some(c) = cell else {
-                            *a = (*a - step).max(0.0);
-                            continue;
-                        };
-                        *a = (*a + step).min(1.0);
-                        *last = *cell;
-                        if c.glyph != *shown && (*shown == 0 || t - *changed >= *hold) {
-                            *shown = c.glyph;
-                            *changed = t;
-                            *hold = draw_hold(&mut self.rng, &self.timings);
+                    // No branches here, so that several cells are done at once.
+                    let state = self.cell_alpha.iter_mut().zip(&mut self.cell_rgb);
+                    for ((glyph, rgb), (a, shown)) in frame.glyphs.iter().zip(&frame.rgb).zip(state) {
+                        let lit = *glyph != 0;
+                        *a = (*a + if lit { step } else { -step }).clamp(0.0, 1.0);
+                        let keep = if lit { 0 } else { u32::MAX };
+                        *shown = (u32::from_ne_bytes(*rgb) & !keep | u32::from_ne_bytes(*shown) & keep).to_ne_bytes();
+                    }
+                    let t = self.t;
+                    let (new, new_end) = frame.glyphs.as_chunks::<BLOCK>();
+                    let (shown, shown_end) = self.cell_glyph.as_chunks_mut::<BLOCK>();
+                    let (due, due_end) = self.cell_due.as_chunks_mut::<BLOCK>();
+                    let mut hold = || t + draw_hold(&mut self.rng, &self.timings);
+                    for ((new, shown), due) in new.iter().zip(shown).zip(due) {
+                        // One bit per cell, then straight to the cells that change.
+                        let mut changes = 0u32;
+                        for i in 0..BLOCK {
+                            changes |= u32::from(letter_changes(new[i], shown[i], due[i], t)) << i;
+                        }
+                        while changes != 0 {
+                            let i = changes.trailing_zeros() as usize % BLOCK;
+                            changes &= changes - 1;
+                            (shown[i], due[i]) = (new[i], hold());
+                        }
+                    }
+                    for ((new, shown), due) in new_end.iter().zip(shown_end).zip(due_end) {
+                        if letter_changes(*new, *shown, *due, t) {
+                            (*shown, *due) = (*new, hold());
                         }
                     }
                 } else {
@@ -407,24 +456,17 @@ impl Director {
         }
     }
 
-    /// Append this frame's glyph instances to `out`.
-    pub fn instances(&self, out: &mut Vec<Instance>) {
+    /// Append this frame's letters to `out`.
+    pub fn letters(&self, out: &mut Letters) {
         let particle = |p: &Particle, a: f32| Instance::new(p.pos, p.rgb, a, p.glyph);
-        out.extend(self.leftovers.iter().map(|p| particle(p, p.alpha)));
+        out.loose.extend(self.leftovers.iter().map(|p| particle(p, p.alpha)));
         match self.phase {
             Phase::Idle => {}
             Phase::Show if self.animated() => {
                 let env = self.envelope();
-                let cols = self.cols.max(1) as usize;
-                let rows = self.cell_alpha.chunks(cols).zip(self.cell_last.chunks(cols)).zip(self.cell_glyph.chunks(cols));
-                for (r, ((alphas, lasts), glyphs)) in rows.enumerate() {
-                    let y = r as f32 * self.cell_h;
-                    out.extend(alphas.iter().zip(lasts).zip(glyphs).enumerate().filter_map(|(i, ((a, last), glyph))| {
-                        let a = a * env;
-                        // A cell that was ever lit has a letter in `glyph`.
-                        last.filter(|_| a > 0.001).map(|c| Instance::new([i as f32 * self.cell_w, y], c.rgb, a, *glyph))
-                    }));
-                }
+                out.cols = self.cols;
+                let state = self.cell_alpha.iter().zip(&self.cell_rgb).zip(&self.cell_glyph);
+                out.cells.extend(state.map(|((a, rgb), glyph)| CellLetter { rgb: *rgb, glyph: *glyph, alpha: alpha16(a * env) }));
             }
             Phase::Show => {
                 let breathe = 0.95 + 0.05 * (self.t * 0.8).cos();
@@ -434,19 +476,31 @@ impl Director {
                 }
                 for p in &self.particles {
                     let a = if p.flicker > 0.0 { 0.5 } else { breathe };
-                    out.push(particle(p, a * env));
+                    out.loose.push(particle(p, a * env));
                 }
             }
             Phase::Assemble | Phase::Scatter => {
-                out.extend(self.particles.iter().filter(|p| p.alpha > 0.001).map(|p| particle(p, p.alpha)));
+                out.loose.extend(self.particles.iter().filter(|p| p.alpha > 0.001).map(|p| particle(p, p.alpha)));
             }
         }
     }
 }
 
 #[cfg(test)]
+impl Letters {
+    /// Every letter that is drawn, with its place on the screen.
+    pub fn all(&self, cell: [f32; 2]) -> Vec<Instance> {
+        let place = |i: usize| [(i as u32 % self.cols) as f32 * cell[0], (i as u32 / self.cols) as f32 * cell[1]];
+        let cells = self.cells.iter().enumerate().filter(|(_, c)| c.alpha > 65);
+        let cells = cells.map(|(i, c)| Instance { pos: place(i), rgb: c.rgb, glyph: c.glyph, alpha: c.alpha });
+        self.loose.iter().copied().chain(cells).collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::Cell;
 
     const T: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: None, glyph_hold: 0.0, glyph_jitter: 0.0 };
     const F: Timings = Timings { assemble: 3.0, scatter: 2.5, hold: 12.0, fade: Some(0.5), glyph_hold: 0.0, glyph_jitter: 0.0 };
@@ -633,9 +687,9 @@ mod tests {
     }
 
     fn collect(d: &Director) -> Vec<Instance> {
-        let mut v = Vec::new();
-        d.instances(&mut v);
-        v
+        let mut v = Letters::default();
+        d.letters(&mut v);
+        v.all([d.cell_w, d.cell_h])
     }
 
     fn positions(cells: &[(u32, u32)]) -> Vec<[f32; 2]> {

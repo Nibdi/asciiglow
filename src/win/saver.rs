@@ -4,7 +4,7 @@
 
 use super::monitors::{friendly_names, monitor_id};
 use super::plan::{clamp_size, role, screen_point, surface_fits, RecentEvents, Role};
-use crate::anim::Instance;
+use crate::anim::Letters;
 use crate::config::{self, Config};
 use crate::debounce::Debounce;
 use crate::dismiss::Dismiss;
@@ -60,7 +60,7 @@ struct Saver {
     start: Instant,
     last_frame: Instant,
     next_frame: Instant,
-    instances: Vec<Instance>,
+    letters: Letters,
     first_frame_logged: bool,
     started: bool,
     /// Last time one of our windows moved, resized or changed focus.
@@ -110,7 +110,7 @@ pub fn run(cfg: Config) -> i32 {
         start: now,
         last_frame: now,
         next_frame: now,
-        instances: Vec::new(),
+        letters: Letters::default(),
         first_frame_logged: false,
         started: false,
         unsettled_at: now,
@@ -260,11 +260,11 @@ impl Saver {
             if !animated && screen.drawn_black {
                 continue;
             }
-            self.instances.clear();
+            self.letters.clear();
             let mut offset = [0.0, 0.0];
             if animated {
                 if let Some(show) = screen.show.as_mut() {
-                    offset = show.frame(&self.cfg, dt, t, &mut self.instances);
+                    offset = show.frame(&self.cfg, dt, t, &mut self.letters);
                 }
             } else {
                 screen.drawn_black = true;
@@ -278,7 +278,7 @@ impl Saver {
                 }
             };
             let view = frame.texture.create_view(&Default::default());
-            screen.renderer.render(&gpu.device, &gpu.queue, &view, &self.instances, offset);
+            screen.renderer.render(&gpu.device, &gpu.queue, &view, &self.letters, offset);
             screen.window.pre_present_notify();
             gpu.queue.present(frame);
             if !screen.shown {

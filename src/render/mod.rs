@@ -3,12 +3,14 @@
 
 pub mod atlas;
 
-use crate::anim::Instance;
+use crate::anim::{CellLetter, Instance, Letters};
 use atlas::Atlas;
 
 const SCENE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const BLOOM_LEVELS: usize = 4;
 const BLOOM_THRESHOLD: f32 = 0.6;
+/// Where the letters start in the frame buffer. Uniform data needs 256-byte steps.
+const CELLS_AT: usize = 256;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -51,11 +53,14 @@ pub struct Renderer {
     uv_cell: [f32; 2],
     bloom_strength: f32,
     gamma_out: bool,
-    globals: wgpu::Buffer,
+    /// What changes every frame, sent in one go: `Globals`, padded to
+    /// `CELLS_AT`, then the cell letters, then the loose ones.
+    frame: wgpu::Buffer,
     text_bind: wgpu::BindGroup,
-    text_pipeline: wgpu::RenderPipeline,
-    instances: wgpu::Buffer,
-    capacity: usize,
+    text_layout: wgpu::BindGroupLayout,
+    atlas: wgpu::TextureView,
+    cells_pipeline: wgpu::RenderPipeline,
+    loose_pipeline: wgpu::RenderPipeline,
     sampler: wgpu::Sampler,
     single_layout: wgpu::BindGroupLayout,
     levels_layout: wgpu::BindGroupLayout,
@@ -205,19 +210,7 @@ impl Renderer {
         let cell = [atlas.cell_w as f32, atlas.cell_h as f32];
         let uv = atlas.uv(32);
         let uv_cell = [uv[2] - uv[0], uv[3] - uv[1]];
-        let globals = uniform_buffer(
-            device,
-            &Globals { a: [width as f32, height as f32, cell[0], cell[1]], b: [0.0, 0.0, uv_cell[0], uv_cell[1]], c: [atlas::ATLAS_COLS as f32, 0.0, 0.0, 0.0] },
-        );
-        let text_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("text"),
-            layout: &text_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: globals.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&atlas_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
-        });
+        let (frame, text_bind) = Self::frame_buffer(device, 1 << 18, &text_layout, &atlas_view, &sampler);
         let text_module = device.create_shader_module(wgpu::include_wgsl!("text.wgsl"));
         let text_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("text"),
@@ -229,17 +222,17 @@ impl Renderer {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
-        let text_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("text"),
+        let text_pipeline = |vs: &str, stride: usize, attributes: &[wgpu::VertexAttribute]| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(vs),
             layout: Some(&text_pl),
             vertex: wgpu::VertexState {
                 module: &text_module,
-                entry_point: Some("vs_main"),
+                entry_point: Some(vs),
                 compilation_options: Default::default(),
                 buffers: &[Some(wgpu::VertexBufferLayout {
-                    array_stride: std::mem::size_of::<Instance>() as u64,
+                    array_stride: stride as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4, 2 => Uint16x2],
+                    attributes,
                 })],
             },
             primitive: Default::default(),
@@ -258,6 +251,8 @@ impl Renderer {
             multiview_mask: None,
             cache: None,
         });
+        let cells_pipeline = text_pipeline("vs_cells", size_of::<CellLetter>(), &wgpu::vertex_attr_array![1 => Unorm8x4, 2 => Uint16x2]);
+        let loose_pipeline = text_pipeline("vs_loose", size_of::<Instance>(), &wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4, 2 => Uint16x2]);
 
         let single_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("pass"),
@@ -282,8 +277,6 @@ impl Renderer {
         let blur = fullscreen_pipeline(device, &single_pl, &bloom_module, "fs_blur", SCENE_FORMAT);
         let composite = fullscreen_pipeline(device, &composite_pl, &bloom_module, "fs_composite", format);
 
-        let capacity = 1024;
-        let instances = Self::instance_buffer(device, capacity);
         let gamma_out = !format.is_srgb();
         let targets = Self::build_targets(device, &single_layout, &levels_layout, &sampler, width, height, bloom_strength, gamma_out);
         Renderer {
@@ -293,11 +286,12 @@ impl Renderer {
             uv_cell,
             bloom_strength,
             gamma_out,
-            globals,
+            frame,
             text_bind,
-            text_pipeline,
-            instances,
-            capacity,
+            text_layout,
+            atlas: atlas_view,
+            cells_pipeline,
+            loose_pipeline,
             sampler,
             single_layout,
             levels_layout,
@@ -308,13 +302,31 @@ impl Renderer {
         }
     }
 
-    fn instance_buffer(device: &wgpu::Device, capacity: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("instances"),
-            size: (capacity * std::mem::size_of::<Instance>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+    /// A buffer for `size` bytes of frame data, and the bindings that use it.
+    fn frame_buffer(
+        device: &wgpu::Device,
+        size: u64,
+        layout: &wgpu::BindGroupLayout,
+        atlas: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+    ) -> (wgpu::Buffer, wgpu::BindGroup) {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("frame"),
+            size,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        })
+        });
+        let globals = wgpu::BufferBinding { buffer: &buffer, offset: 0, size: wgpu::BufferSize::new(CELLS_AT as u64) };
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("text"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::Buffer(globals) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(atlas) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        });
+        (buffer, bind)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -430,24 +442,26 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target: &wgpu::TextureView,
-        instances: &[Instance],
+        letters: &Letters,
         offset: [f32; 2],
     ) {
-        if instances.len() > self.capacity {
-            while self.capacity < instances.len() {
-                self.capacity *= 2;
-            }
-            self.instances = Self::instance_buffer(device, self.capacity);
-        }
-        if !instances.is_empty() {
-            queue.write_buffer(&self.instances, 0, bytemuck::cast_slice(instances));
+        let (cells, loose) = (bytemuck::cast_slice(&letters.cells), bytemuck::cast_slice(&letters.loose));
+        let loose_at = CELLS_AT + cells.len();
+        let size = (loose_at + loose.len()) as u64;
+        if size > self.frame.size() {
+            (self.frame, self.text_bind) =
+                Self::frame_buffer(device, size.next_power_of_two(), &self.text_layout, &self.atlas, &self.sampler);
         }
         let g = Globals {
             a: [self.width as f32, self.height as f32, self.cell[0], self.cell[1]],
             b: [offset[0], offset[1], self.uv_cell[0], self.uv_cell[1]],
-            c: [atlas::ATLAS_COLS as f32, 0.0, 0.0, 0.0],
+            c: [atlas::ATLAS_COLS as f32, letters.cols.max(1) as f32, 0.0, 0.0],
         };
-        queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
+        if let Some(mut data) = wgpu::BufferSize::new(size).and_then(|size| queue.write_buffer_with(&self.frame, 0, size)) {
+            data.slice(..size_of::<Globals>()).copy_from_slice(bytemuck::bytes_of(&g));
+            data.slice(CELLS_AT..loose_at).copy_from_slice(cells);
+            data.slice(loose_at..).copy_from_slice(loose);
+        }
 
         let clear = |view| wgpu::RenderPassColorAttachment {
             view,
@@ -462,11 +476,12 @@ impl Renderer {
                 color_attachments: &[Some(clear(&self.targets.scene))],
                 ..Default::default()
             });
-            if !instances.is_empty() {
-                rp.set_pipeline(&self.text_pipeline);
+            let kinds = [(&self.cells_pipeline, CELLS_AT, cells.len(), letters.cells.len()), (&self.loose_pipeline, loose_at, loose.len(), letters.loose.len())];
+            for (pipeline, at, bytes, count) in kinds.into_iter().filter(|k| k.3 > 0) {
+                rp.set_pipeline(pipeline);
                 rp.set_bind_group(0, &self.text_bind, &[]);
-                rp.set_vertex_buffer(0, self.instances.slice(..));
-                rp.draw(0..6, 0..instances.len() as u32);
+                rp.set_vertex_buffer(0, self.frame.slice(at as u64..(at + bytes) as u64));
+                rp.draw(0..6, 0..count as u32);
             }
         }
         for (pass, kind) in &self.targets.passes {
@@ -511,7 +526,7 @@ mod tests {
     }
 
     /// Render `inst` into a fresh w x h Rgba8Unorm texture and read it back.
-    fn draw(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut Renderer, w: u32, h: u32, inst: &[Instance]) -> Vec<u8> {
+    fn draw(device: &wgpu::Device, queue: &wgpu::Queue, r: &mut Renderer, w: u32, h: u32, letters: &Letters) -> Vec<u8> {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
@@ -522,7 +537,7 @@ mod tests {
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        r.render(device, queue, &tex.create_view(&Default::default()), inst, [0.0, 0.0]);
+        r.render(device, queue, &tex.create_view(&Default::default()), letters, [0.0, 0.0]);
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: (w * h * 4) as u64,
@@ -554,7 +569,7 @@ mod tests {
         let (w, h) = (256u32, 128u32);
         let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.0);
-        let inst = [Instance::new([100.0, 50.0], [255; 3], 1.0, b'@' as u16)];
+        let inst = Letters { loose: vec![Instance::new([100.0, 50.0], [255; 3], 1.0, b'@' as u16)], ..Default::default() };
         let at = |d: &Vec<u8>| d[((60 * w + 122) * 4) as usize];
         let off = draw(&device, &queue, &mut r, w, h, &inst);
         r.set_bloom_strength(&device, &queue, 2.0);
@@ -572,11 +587,33 @@ mod tests {
         let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.0);
         let ink = |glyph: u16, r: &mut Renderer| {
-            let inst = [Instance::new([20.0, 20.0], [255; 3], 1.0, glyph)];
+            let inst = Letters { loose: vec![Instance::new([20.0, 20.0], [255; 3], 1.0, glyph)], ..Default::default() };
             draw(&device, &queue, r, w, h, &inst).chunks(4).flat_map(|p| p[..3].to_vec()).max().unwrap()
         };
         assert!(ink(0x28FF, &mut r) > 200, "full braille pattern drew nothing");
         assert!(ink(0x2800, &mut r) < 10, "blank braille pattern drew ink");
+    }
+
+    #[test]
+    fn grid_letters_draw_like_loose_ones() {
+        let Some((device, queue)) = headless() else {
+            eprintln!("no GPU adapter, skipping");
+            return;
+        };
+        let (w, h) = (256u32, 128u32);
+        let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
+        let mut r = Renderer::new(&device, &queue, wgpu::TextureFormat::Rgba8Unorm, w, h, &atlas, 0.8);
+        // Column 3 of row 2 in a grid 7 wide, narrower than the screen.
+        let mut cells = vec![CellLetter { rgb: [255; 4], glyph: b'#' as u16, alpha: 0 }; 28];
+        cells[17] = CellLetter { rgb: [200, 90, 30, 0], glyph: b'@' as u16, alpha: 40000 };
+        let loose = Instance { pos: [36.0, 40.0], rgb: [200, 90, 30, 0], glyph: b'@' as u16, alpha: 40000 };
+        let grid = draw(&device, &queue, &mut r, w, h, &Letters { cells, cols: 7, loose: vec![] });
+        let free = draw(&device, &queue, &mut r, w, h, &Letters { loose: vec![loose], ..Default::default() });
+        assert!(free.chunks(4).any(|p| p[0] > 50), "nothing drawn");
+        assert!(grid == free);
+        // More letters than the buffer first holds.
+        let many = Letters { loose: vec![loose; 40_000], ..Default::default() };
+        assert!(draw(&device, &queue, &mut r, w, h, &many).chunks(4).any(|p| p[0] > 50));
     }
 
     #[test]
@@ -613,7 +650,7 @@ mod tests {
         let view = tex.create_view(&Default::default());
         let atlas = Atlas::build(FONT, atlas::BRAILLE_FONT, 12, 20);
         let mut r = Renderer::new(&device, &queue, fmt, w, h, &atlas, 0.8);
-        let inst = [Instance::new([100.0, 50.0], [255; 3], 1.0, b'@' as u16)];
+        let inst = Letters { loose: vec![Instance::new([100.0, 50.0], [255; 3], 1.0, b'@' as u16)], ..Default::default() };
         r.render(&device, &queue, &view, &inst, [0.0, 0.0]);
 
         let buf = device.create_buffer(&wgpu::BufferDescriptor {

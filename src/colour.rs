@@ -18,15 +18,16 @@ pub fn apply(base: [f32; 3], [r, g, b]: [u8; 3]) -> [u8; 3] {
     base.map(|c| (c * (0.22 + 0.78 * v) * 255.0).round() as u8)
 }
 
-/// Recolour a director's instances for the configured style (no-op for clip).
-/// Pass only the director's instances, never message text. Shared by the
+/// Recolour a director's letters for the configured style (no-op for clip).
+/// Pass only the director's letters, never message text. Shared by the
 /// saver and the settings preview so they cannot drift apart.
-pub fn recolour(cfg: &crate::config::Config, instances: &mut [crate::anim::Instance]) {
+pub fn recolour(cfg: &crate::config::Config, letters: &mut crate::anim::Letters) {
     if let Some(base) = base(&cfg.colour_style, cfg.custom_colour) {
         let table: Vec<[u8; 3]> = (0..=255).map(|v| apply(base, [v; 3])).collect();
-        for i in instances {
-            let [r, g, b, _] = i.rgb;
-            i.rgb[..3].copy_from_slice(&table[r.max(g).max(b) as usize]);
+        let cells = letters.cells.iter_mut().map(|c| &mut c.rgb);
+        for rgb in cells.chain(letters.loose.iter_mut().map(|l| &mut l.rgb)) {
+            let [r, g, b, _] = *rgb;
+            rgb[..3].copy_from_slice(&table[r.max(g).max(b) as usize]);
         }
     }
 }
@@ -34,29 +35,27 @@ pub fn recolour(cfg: &crate::config::Config, instances: &mut [crate::anim::Insta
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::anim::Instance;
+    use crate::anim::{CellLetter, Instance, Letters};
     use crate::config::Config;
-
-    fn inst(rgb: [u8; 3], alpha: f32) -> Instance {
-        Instance::new([0.0, 0.0], rgb, alpha, 65)
-    }
 
     #[test]
     fn recolour_follows_style() {
-        let orig = [inst([51, 230, 102], 0.5), inst([26, 26, 26], 1.0)];
-        let mut clip = orig;
+        let orig = || Letters {
+            cells: vec![CellLetter { rgb: [51, 230, 102, 0], glyph: 65, alpha: 9 }],
+            cols: 1,
+            loose: vec![Instance::new([0.0, 0.0], [26, 26, 26], 1.0, 65)],
+        };
+        let mut clip = orig();
         recolour(&Config::default(), &mut clip);
-        assert_eq!(clip[0].rgb, orig[0].rgb);
-        assert_eq!(clip[1].rgb, orig[1].rgb);
+        assert_eq!((clip.cells[0].rgb, clip.loose[0].rgb), (orig().cells[0].rgb, orig().loose[0].rgb));
         let mut cfg = Config::default();
         cfg.colour_style = "green".into();
-        let mut green = orig;
+        let mut green = orig();
         recolour(&cfg, &mut green);
-        for (g, o) in green.iter().zip(&orig) {
-            let [r, gr, b, _] = o.rgb;
-            assert_eq!(g.rgb[..3], apply(base("green", [0; 3]).unwrap(), [r, gr, b]));
-            assert_eq!(g.alpha, o.alpha);
-        }
+        let want = |rgb| apply(base("green", [0; 3]).unwrap(), rgb);
+        assert_eq!(green.cells[0].rgb[..3], want([51, 230, 102]));
+        assert_eq!(green.loose[0].rgb[..3], want([26, 26, 26]));
+        assert_eq!((green.cells[0].alpha, green.loose[0].alpha), (9, u16::MAX));
     }
 
     #[test]

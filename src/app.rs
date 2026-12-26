@@ -1,6 +1,6 @@
 //! Phase 1 host: a winit window driving the director and renderer.
 
-use crate::anim::Instance;
+use crate::anim::Letters;
 use crate::config::Config;
 use crate::debounce::Debounce;
 use crate::grid::GridParams;
@@ -34,7 +34,7 @@ struct App {
     start: Instant,
     last_frame: Instant,
     next_frame: Instant,
-    instances: Vec<Instance>,
+    letters: Letters,
     first_frame_logged: bool,
     /// Grid rebuilds wait until the window size has settled.
     resize_wait: Debounce,
@@ -50,7 +50,7 @@ pub fn run(cfg: Config) {
         start: now,
         last_frame: now,
         next_frame: now,
-        instances: Vec::new(),
+        letters: Letters::default(),
         first_frame_logged: false,
         resize_wait: Debounce::new(Duration::from_millis(500)),
     };
@@ -118,9 +118,9 @@ impl App {
             }
         }
         let Some(show) = self.show.as_mut() else { return };
-        self.instances.clear();
+        self.letters.clear();
         let t = (now - self.start).as_secs_f32();
-        let offset = show.frame(&self.cfg, dt, t, &mut self.instances);
+        let offset = show.frame(&self.cfg, dt, t, &mut self.letters);
         let Some(gfx) = self.gfx.as_mut() else { return };
         let frame = match gfx.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(f) | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
@@ -130,7 +130,7 @@ impl App {
             }
         };
         let view = frame.texture.create_view(&Default::default());
-        gfx.renderer.render(&gfx.device, &gfx.queue, &view, &self.instances, offset);
+        gfx.renderer.render(&gfx.device, &gfx.queue, &view, &self.letters, offset);
         gfx.window.pre_present_notify();
         gfx.queue.present(frame);
         if !self.first_frame_logged {

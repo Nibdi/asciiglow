@@ -1,6 +1,8 @@
 //! Compressed cache of converted video grids, with least-recently-played eviction.
 
-use crate::grid::{Cell, Grid, GridParams};
+use crate::grid::{Frame, Grid, GridParams};
+#[cfg(test)]
+use crate::grid::Cell;
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -54,9 +56,13 @@ impl VideoGrids {
     }
 
     /// Frame `i`, unpacked. None past the end or when its data is damaged.
+    #[cfg(test)]
     pub fn frame(&self, i: usize) -> Option<Grid> {
-        let mut g = Grid { cols: 0, rows: 0, cells: Vec::new() };
-        Unpacker::default().unpack(self, i, &mut g).then_some(g)
+        let mut f = Frame::default();
+        Unpacker::default().unpack(self, i, &mut f).then(|| {
+            let cells = f.glyphs.iter().zip(&f.rgb).map(|(&glyph, &[r, g, b, _])| (glyph != 0).then_some(Cell { glyph, rgb: [r, g, b] }));
+            Grid { cols: self.cols, rows: self.rows, cells: cells.collect() }
+        })
     }
 
     /// Bytes the frames take in memory.
@@ -96,7 +102,7 @@ impl VideoGrids {
             d = rest;
         }
         let v = VideoGrids { too_big: flags & 1 != 0, zoomed: flags & 2 != 0, ..VideoGrids::new(fps, (cols, rows), frames) };
-        (d.is_empty() && v.frame(0).is_some()).then_some(v)
+        (d.is_empty() && Unpacker::default().unpack(&v, 0, &mut Frame::default())).then_some(v)
     }
 }
 
@@ -110,7 +116,7 @@ pub struct Unpacker {
 impl Unpacker {
     /// Put frame `i` of `v` in `out`. False, leaving `out` as it was, past the
     /// end or when the data is damaged.
-    pub fn unpack(&mut self, v: &VideoGrids, i: usize, out: &mut Grid) -> bool {
+    pub fn unpack(&mut self, v: &VideoGrids, i: usize, out: &mut Frame) -> bool {
         let n = v.cols as usize * v.rows as usize;
         let Some(packed) = v.frames.get(i) else { return false };
         if self.zstd.is_none() {
@@ -123,13 +129,10 @@ impl Unpacker {
         }
         let (glyphs, rgb) = self.raw.split_at(n * 2);
         let ((red, green), blue) = (rgb[..n * 2].split_at(n), &rgb[n * 2..]);
-        out.cols = v.cols;
-        out.rows = v.rows;
-        out.cells.clear();
-        out.cells.extend(glyphs.as_chunks().0.iter().zip(red).zip(green).zip(blue).map(|(((g, r), gr), b)| {
-            let glyph = u16::from_le_bytes(*g);
-            (glyph != 0).then_some(Cell { glyph, rgb: [*r, *gr, *b] })
-        }));
+        out.glyphs.clear();
+        out.glyphs.extend(glyphs.as_chunks().0.iter().map(|g| u16::from_le_bytes(*g)));
+        out.rgb.clear();
+        out.rgb.extend(red.iter().zip(green).zip(blue).map(|((r, g), b)| [*r, *g, *b, 0]));
         true
     }
 }

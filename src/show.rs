@@ -1,7 +1,7 @@
 //! Playback shared by the window and the screensaver: picks items from the
 //! media folder, feeds the director, and lays the grid out on a w x h target.
 
-use crate::anim::{Content, Director, Instance};
+use crate::anim::{Content, Director, Instance, Letters};
 use crate::cache;
 use crate::colour;
 use crate::config::{self, Config};
@@ -155,15 +155,14 @@ impl Show {
         self.stage.director.skip();
     }
 
-    /// Advance by `dt`, fill `out`, and return the draw offset (centring plus drift).
-    pub fn frame(&mut self, cfg: &Config, dt: f32, t: f32, out: &mut Vec<Instance>) -> [f32; 2] {
+    /// Advance by `dt`, fill the empty `out`, and return the draw offset (centring plus drift).
+    pub fn frame(&mut self, cfg: &Config, dt: f32, t: f32, out: &mut Letters) -> [f32; 2] {
         if self.stage.director.wants_next() {
             self.pick_next(cfg);
         }
         self.stage.director.update(dt);
-        let first = out.len();
-        self.stage.director.instances(out);
-        colour::recolour(cfg, &mut out[first..]);
+        self.stage.director.letters(out);
+        colour::recolour(cfg, out);
         if self.messages {
             self.push_message(cfg, out);
         }
@@ -298,14 +297,14 @@ impl Show {
         });
     }
 
-    fn push_message(&self, cfg: &Config, out: &mut Vec<Instance>) {
+    fn push_message(&self, cfg: &Config, out: &mut Letters) {
         let (Some(msg), stage) = (&self.message, &self.stage) else { return };
         let (cols, rows) = (stage.params.cols as usize, stage.params.rows);
         let text: Vec<u8> = msg.bytes().take(cols).collect();
         let col0 = (cols - text.len()) / 2;
         let y = (rows / 2) as f32 * cfg.cell_height as f32;
         for (i, ch) in text.into_iter().enumerate() {
-            out.push(Instance::new([(col0 + i) as f32 * cfg.cell_width as f32, y], MESSAGE_GREY, 1.0, ch as u16));
+            out.loose.push(Instance::new([(col0 + i) as f32 * cfg.cell_width as f32, y], MESSAGE_GREY, 1.0, ch as u16));
         }
     }
 }
@@ -324,12 +323,12 @@ mod tests {
     }
 
     fn run(show: &mut Show, cfg: &Config, frames: usize) -> Vec<Instance> {
-        let mut out = Vec::new();
+        let mut out = Letters::default();
         for i in 0..frames {
             out.clear();
             show.frame(cfg, 0.25, i as f32 * 0.25, &mut out);
         }
-        out
+        out.all([cfg.cell_width as f32, cfg.cell_height as f32])
     }
 
     #[test]
@@ -387,8 +386,9 @@ mod tests {
         // The director reshuffles order and flicker alpha on every update, so
         // line the frames up by cell position and compare the colour only.
         let mut frame = |cfg: &Config| {
-            let mut v = Vec::new();
+            let mut v = Letters::default();
             show.frame(cfg, 0.0, 1.25, &mut v);
+            let mut v = v.all([cfg.cell_width as f32, cfg.cell_height as f32]);
             v.sort_by(|p, q| p.pos.partial_cmp(&q.pos).unwrap());
             v
         };

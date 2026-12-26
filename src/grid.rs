@@ -33,6 +33,31 @@ impl Grid {
     }
 }
 
+/// A grid laid out flat, so a playing video or scene can be handled several
+/// cells at a time. Row-major.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Frame {
+    /// The letter of each cell; 0 where nothing is drawn.
+    pub glyphs: Vec<u16>,
+    /// Its colour; the fourth byte is unused.
+    pub rgb: Vec<[u8; 4]>,
+}
+
+impl Frame {
+    pub fn set(&mut self, g: &Grid) {
+        self.glyphs.clear();
+        self.glyphs.extend(g.cells.iter().map(|c| c.map_or(0, |c| c.glyph)));
+        self.rgb.clear();
+        self.rgb.extend(g.cells.iter().map(|c| c.map_or([0; 4], |Cell { rgb: [r, g, b], .. }| [r, g, b, 0])));
+    }
+
+    /// The drawn cells: index, letter and colour.
+    pub fn lit(&self) -> impl Iterator<Item = (usize, u16, [u8; 3])> {
+        let all = self.glyphs.iter().zip(&self.rgb).enumerate();
+        all.filter(|(_, (g, _))| **g != 0).map(|(i, (g, [r, gr, b, _]))| (i, *g, [*r, *gr, *b]))
+    }
+}
+
 /// How videos narrower than the screen are fitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Zoom {
