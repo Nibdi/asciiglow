@@ -29,6 +29,7 @@ use smithay_client_toolkit::shell::WaylandSurface;
 use smithay_client_toolkit::{delegate_dispatch2, delegate_registry, registry_handlers};
 use std::num::NonZeroU32;
 use std::ptr::NonNull;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use wayland_client::globals::registry_queue_init;
 use wayland_client::protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface};
@@ -91,8 +92,15 @@ struct Target {
     drawn_black: bool,
 }
 
+fn build_atlas(cfg: &Config) -> Atlas {
+    Atlas::build(FONT, BRAILLE_FONT, cfg.cell_width, cfg.cell_height)
+}
+
 struct Saver {
     cfg: Config,
+    /// The letters' shapes, drawn on a thread of their own while the graphics
+    /// card starts.
+    atlas: Arc<OnceLock<Atlas>>,
     from_daemon: bool,
     conn: Connection,
     registry: RegistryState,
@@ -126,8 +134,8 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
     // SIGTERM (uninstall, the daemon stopping it) closes like input does.
     // Registered first: the daemon may stop the saver while it is still
     // setting up, and dying of the signal would count as a crash.
-    let term = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, std::sync::Arc::clone(&term));
+    let term = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let _ = signal_hook::flag::register(signal_hook::consts::SIGTERM, Arc::clone(&term));
     let cache = config::cache_dir();
     let _ = std::fs::create_dir_all(&cache);
     crate::cachedir::tidy_logged(&cache);
@@ -143,6 +151,12 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         return NORMAL_CLOSE;
     }
     let _ = std::fs::write(cache.join("saver.pid"), std::process::id().to_string());
+
+    let atlas = Arc::new(OnceLock::new());
+    std::thread::spawn({
+        let (atlas, cfg) = (Arc::clone(&atlas), cfg.clone());
+        move || _ = atlas.get_or_init(|| build_atlas(&cfg))
+    });
 
     let conn = match Connection::connect_to_env() {
         Ok(c) => c,
@@ -203,6 +217,7 @@ pub fn run(cfg: Config, from_daemon: bool) -> i32 {
         pointer: None,
         hidden_enter: None,
         screens: Vec::new(),
+        atlas,
         showing: Showing::default(),
         next_serial: 0,
         gpu: None,
@@ -416,8 +431,8 @@ impl Saver {
         config.present_mode = wgpu::PresentMode::Fifo;
         surface.configure(&gpu.device, &config);
         let cfg = &self.cfg;
-        let atlas = Atlas::build(FONT, BRAILLE_FONT, cfg.cell_width, cfg.cell_height);
-        let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, &atlas, cfg.bloom_strength);
+        let atlas = self.atlas.get_or_init(|| build_atlas(cfg));
+        let renderer = Renderer::new(&gpu.device, &gpu.queue, config.format, w, h, atlas, cfg.bloom_strength);
         let serial = self.screens[idx].serial;
         let show = self.screens[idx].animate.then(|| Show::new(cfg, w, h, false, self.showing.clone(), serial));
         self.screens[idx].target = Some(Target { surface, config, renderer, show, drawn_black: false });
